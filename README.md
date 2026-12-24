@@ -32,9 +32,6 @@
 An enabled rule can run on schedule and search an empty index for weeks.
 deadair shows which rules have lost their inputs and which feed to check first.
 
-In this simulated Elastic scan, **one stale Sysmon stream accounts for 200 of 235
-failing rules**. Start with the Windows collector.
-
 [![500 enabled rules, 40 sources. The first row points to the stale Sysmon stream behind 200 failures.](docs/assets/scale-scan.png)](docs/examples/README.md#one-source-behind-200-failures)
 
 [Watch the 17-second scan](docs/assets/scale-scan.mp4) ·
