@@ -17,7 +17,9 @@ Use the first scan to audit coverage. Use later scans to catch changes.
 2. Classify findings by action. Record accepted gaps, ticket missing integrations, correct stale
    patterns, and investigate credential or query limitations. Review rules for out-of-scope
    integrations with their owners. Put expected quiet periods in a downtime file.
-3. Use `deadair scan --rule candidate-rule.json --json-out candidate.json` in detection PRs.
+3. Use [`alephnull-sh/deadair-action`](https://github.com/alephnull-sh/deadair-action) (with
+   `changed-only: true` and advisory `fail-on: never` during week 1) or
+   `deadair scan --rule candidate-rule.json --json-out candidate.json` in detection PRs.
    Treat exit `1` as a gated finding and exit `2` as a scan or evidence problem. Keep the
    policy and allowed Sentinel workspace mappings under review, outside an untrusted PR's
    control. Use `deadair diff yesterday.json today.json` in scheduled jobs while the first-scan

@@ -137,7 +137,7 @@ Check a familiar rule against its expected source. For Sentinel, see
 
 ## CI, fleets, and monitoring
 
-- [Check a rule before you merge it](docs/usage.md#gate-detection-changes) with the CLI or GitHub Action.
+- [Check detections in PRs and scheduled runs](docs/usage.md#run-a-candidate-check-in-github-actions) with the official [deadair GitHub Action](https://github.com/alephnull-sh/deadair-action) or the CLI.
 - [Scan several tenants](docs/mssp.md) and review findings by instance.
 - [Use the Prometheus alerts and Grafana dashboard](contrib/).
 
