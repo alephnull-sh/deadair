@@ -62,6 +62,12 @@ Output:
   --json-out FILE             write the JSON report to FILE
   --html-out FILE             write a static HTML report to FILE
   --sarif-out FILE            write a SARIF v2.1.0 report to FILE
+  --github-summary-out FILE   write a GitHub Actions Markdown summary to FILE
+  --github-outputs FILE       write structured GitHub Actions outputs to FILE
+  --github-annotations        emit GitHub Actions workflow annotations to stdout
+  --disclose-candidate-paths  disclose workspace-relative candidate paths in
+                              SARIF, GitHub summaries, and annotations
+                              independently of --redact
   --redact                    replace names with HMAC pseudonyms
   --redact-key-file FILE      HMAC key for stable cross-run pseudonyms
                               (DEADAIR_REDACT_KEY_FILE)

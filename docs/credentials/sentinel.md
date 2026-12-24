@@ -126,8 +126,9 @@ above, and run [`azure/login`](https://github.com/Azure/login/) before the deada
 exchanges GitHub's OIDC token and signs the runner into Azure CLI. deadair then reaches that session
 through the `AzureCLICredential` member of
 [`DefaultAzureCredential`](https://learn.microsoft.com/en-us/azure/developer/go/sdk/authentication/credential-chains).
-Configure OIDC and Azure CLI authentication in the caller workflow. The Action reuses the CLI
-session and does not pass through `AZURE_FEDERATED_TOKEN_FILE`. See the
+Configure OIDC and Azure CLI authentication in the caller workflow. The Action reuses the caller's
+environment-backed `DefaultAzureCredential` session and does not expose Azure credential or
+federated-token file inputs. See the
 [Sentinel gate example](../usage.md#gate-detection-changes) and Microsoft's
 [OIDC setup guide](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect).
 

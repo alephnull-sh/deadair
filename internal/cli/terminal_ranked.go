@@ -13,45 +13,13 @@ import (
 // Keep the original investigation for individual failures, candidates and
 // policies where an advisory rule could distract from the actual blocker.
 func rankedInputs(r *report.Report) ([]terminalImpact, int) {
-	if r.Redacted || r.Scope.Mode != "installed" || r.ExitCode() != report.ExitFindings || len(r.DeadDetections) < 2 ||
-		r.Summary.EnabledRules < len(r.DeadDetections) || r.Summary.DeadDetections != len(r.DeadDetections) {
-		return nil, 0
-	}
-	if r.Policy != nil {
-		dead, gated := 0, 0
-		for _, f := range r.Findings {
-			if !f.Gates {
-				continue
-			}
-			gated++
-			switch f.Class {
-			case report.FindingDead:
-				dead++
-			case report.FindingImpaired, report.FindingSourceDegraded, report.FindingProducerStale:
-			default:
-				return nil, 0
-			}
-		}
-		if dead != len(r.DeadDetections) || gated != r.Summary.GatedFindings {
-			return nil, 0
-		}
-	}
-	rows, other := terminalImpacts(r)
-	total := other
-	for _, row := range rows {
-		if row.Gated != row.Dead {
-			return nil, 0
-		}
-		total += row.Dead
-	}
-	if total != len(r.DeadDetections) || total-other < 2 {
-		return nil, 0
-	}
-	return rows, other
+	return r.RankedOverviewInputs()
 }
 
 func printInputOverview(v terminalView, r *report.Report, rows []terminalImpact, other int, path, instance string, live bool) bool {
 	s := r.Summary
+	gatedCount := r.EffectiveGatedFindings()
+	showPolicyGates := r.Policy != nil && gatedCount > 0
 	title := fmt.Sprintf("%d of %d rules can't fire", s.DeadDetections, s.EnabledRules)
 	v.header("FAIL", toneFailure, title, terminalContext(r, scanTimeUTC(r)))
 	scope := countLabel(s.Sources, "source", "sources")
@@ -59,7 +27,7 @@ func printInputOverview(v terminalView, r *report.Report, rows []terminalImpact,
 		scope += fmt.Sprintf(" · %d stale or empty", n)
 	}
 	v.line("Scope", scope)
-	if s.GatedFindings > 0 {
+	if showPolicyGates {
 		printImpactGates(v, r)
 	}
 	fmt.Fprintln(v.w)
@@ -71,7 +39,7 @@ func printInputOverview(v terminalView, r *report.Report, rows []terminalImpact,
 		limit = min(limit, 7)
 		if v.width < 70 {
 			limit = min(limit, 4)
-			if s.GatedFindings > 0 {
+			if showPolicyGates {
 				limit = min(limit, 2)
 			}
 		}
@@ -189,7 +157,7 @@ func impactEvidence(s *report.SourceImpact) string {
 func printImpactGates(v terminalView, r *report.Report) {
 	counts := make(map[string]int)
 	for _, f := range r.Findings {
-		if f.Gates {
+		if r.FindingGates(f) {
 			counts[f.Class]++
 		}
 	}
@@ -206,7 +174,7 @@ func printImpactGates(v terminalView, r *report.Report) {
 			parts = append(parts, countLabel(c.n, c.kind+" check", c.kind+" checks"))
 		}
 	}
-	v.item(countLabel(r.Summary.GatedFindings, "blocker", "blockers"), strings.Join(parts, " · "), toneFailure)
+	v.item(countLabel(r.EffectiveGatedFindings(), "blocker", "blockers"), strings.Join(parts, " · "), toneFailure)
 }
 
 func printAdditionalSources(v terminalView, r *report.Report, rows []terminalImpact, live bool) bool {
@@ -223,7 +191,7 @@ func printAdditionalSources(v terminalView, r *report.Report, rows []terminalImp
 	})
 	gates := make(map[string]bool)
 	for _, f := range r.Findings {
-		if f.Class == report.FindingSourceDegraded && f.Gates && !affected[f.Source] {
+		if f.Class == report.FindingSourceDegraded && r.FindingGates(f) && !affected[f.Source] {
 			gates[f.Source] = true
 		}
 	}
@@ -260,7 +228,7 @@ func printImpairedBlockers(v terminalView, r *report.Report) {
 	count := 0
 	for i := range r.Findings {
 		f := &r.Findings[i]
-		if f.Class != report.FindingImpaired || !f.Gates {
+		if f.Class != report.FindingImpaired || !r.FindingGates(*f) {
 			continue
 		}
 		count++

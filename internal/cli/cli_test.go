@@ -183,14 +183,25 @@ func TestScanSavedReportHint(t *testing.T) {
 				t.Fatalf("exit %d: %s", code, errors.String())
 			}
 			text := strings.Join(strings.Fields(out.String()), " ")
-			ranked := mode == "human" || mode == "no-file"
+			ranked := mode == "human" || mode == "no-file" || mode == "redacted"
 			if strings.Contains(text, "2 of 4 rules can't fire") != ranked || strings.Contains(text, "\x1b[") {
 				t.Fatalf("unexpected live overview for %s:\n%s", mode, &out)
 			}
-			if ranked {
+			if ranked && mode != "redacted" {
 				lead := strings.Index(text, "1 winlogbeat-2026.07")
 				if lead < 0 || strings.Index(text, "1 netflow-*") <= lead {
 					t.Fatalf("live overview did not rank tied inputs by severity:\n%s", &out)
+				}
+			}
+			if mode == "redacted" {
+				lead := strings.Index(text, "1 src-")
+				if lead < 0 || strings.Index(text, "1 pat-") <= lead {
+					t.Fatalf("redacted live overview did not rank tied inputs by severity:\n%s", &out)
+				}
+				for _, leak := range []string{"winlogbeat-2026.07", "netflow-*", "Winlog suspicious logon", "Legacy netflow rule"} {
+					if strings.Contains(text, leak) {
+						t.Fatalf("redacted live overview leaked %q:\n%s", leak, &out)
+					}
 				}
 			}
 			switch mode {

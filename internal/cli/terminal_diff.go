@@ -42,7 +42,7 @@ func printTerminalDiff(w io.Writer, d *report.DiffResult, older, newer *report.R
 func printComparisonHeader(v terminalView, d *report.DiffResult, older, newer *report.Report) {
 	exit := newer.ExitCode()
 	label, style := scanBadge(exit)
-	active := newer.Summary.GatedFindings
+	active := newer.EffectiveGatedFindings()
 	title := "Latest scan · no new failures"
 	switch {
 	case d.Regressions() > 0:

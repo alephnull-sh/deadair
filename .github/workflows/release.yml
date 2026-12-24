@@ -9,9 +9,31 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Validate source
+        run: make validate
+      - name: Check reachable Go vulnerabilities
+        run: make vuln
+
+  build:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -26,46 +48,23 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - name: Validate source
-        run: make validate
-      - name: Check reachable Go vulnerabilities
-        run: make vuln
+          cache: false
       - name: Build six release targets
         env:
           VERSION: ${{ github.ref_name }}
         run: |
           make release
-          cp dist/checksums.txt binary-checksums.txt
-      - name: Generate SPDX SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          path: dist
-          format: spdx-json
-          output-file: dist/deadair_${{ github.ref_name }}_sbom.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-          dependency-snapshot: false
-      - name: Add SBOM checksum and verify assets
-        env:
-          VERSION: ${{ github.ref_name }}
-        run: |
           for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64 windows-arm64; do
             extension=""
             case "$target" in windows-*) extension=".exe" ;; esac
             test -s "dist/deadair_${VERSION}_${target}${extension}"
           done
-          (cd dist && sha256sum "deadair_${VERSION}_sbom.spdx.json" >> checksums.txt)
-          test "$(wc -l < dist/checksums.txt)" -eq 7
+          test "$(wc -l < dist/checksums.txt)" -eq 6
           (cd dist && sha256sum --check checksums.txt)
-      - name: Attest release provenance
+      - name: Attest binary provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
-      - name: Attest binary SBOM
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-checksums: binary-checksums.txt
-          sbom-path: dist/deadair_${{ github.ref_name }}_sbom.spdx.json
       - name: Prepare release notes
         env:
           VERSION: ${{ github.ref_name }}
@@ -76,18 +75,77 @@ jobs:
             exit 1
           fi
           cp -- "$notes_path" release-notes.md
-      - name: Upload release bundle
+      - name: Upload verified binary bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ github.ref_name }}
+          name: binaries-${{ github.ref_name }}
           path: |
             dist/*
             release-notes.md
           if-no-files-found: error
           retention-days: 1
 
-  publish:
+  sbom:
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download verified binary bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries-${{ github.ref_name }}
+          path: release
+      - name: Verify downloaded binaries before SBOM generation
+        run: |
+          cp release/dist/checksums.txt binary-checksums.txt
+          test "$(wc -l < binary-checksums.txt)" -eq 6
+          (cd release/dist && sha256sum --check checksums.txt)
+          mkdir -p sbom-out
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          path: release/dist
+          format: spdx-json
+          output-file: sbom-out/deadair_${{ github.ref_name }}_sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - name: Re-verify binaries and finalize checksums
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          # Confirm the third-party SBOM generator did not alter any release binary.
+          (cd release/dist && sha256sum --check ../../binary-checksums.txt)
+          cp "sbom-out/deadair_${VERSION}_sbom.spdx.json" "release/dist/deadair_${VERSION}_sbom.spdx.json"
+          (cd release/dist && sha256sum "deadair_${VERSION}_sbom.spdx.json" > ../../sbom-checksum.txt)
+          cat sbom-checksum.txt >> release/dist/checksums.txt
+          test "$(wc -l < release/dist/checksums.txt)" -eq 7
+          (cd release/dist && sha256sum --check checksums.txt)
+      - name: Attest SBOM provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: sbom-checksum.txt
+      - name: Attest binary SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: binary-checksums.txt
+          sbom-path: release/dist/deadair_${{ github.ref_name }}_sbom.spdx.json
+      - name: Upload release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ github.ref_name }}
+          path: |
+            release/dist/*
+            release/release-notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: sbom
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -98,6 +156,10 @@ jobs:
         with:
           name: release-${{ github.ref_name }}
           path: release
+      - name: Verify release checksums before publication
+        run: |
+          test "$(wc -l < release/dist/checksums.txt)" -eq 7
+          (cd release/dist && sha256sum --check checksums.txt)
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

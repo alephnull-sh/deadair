@@ -113,6 +113,14 @@ runs:
         AZURE_FEDERATED_TOKEN_FILE: ""
         AZURE_AUTHORITY_HOST: ""
         AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         DEADAIR_REDACT_KEY_FILE: ""
       with:
         go-version-file: ${{ github.action_path }}/go.mod
@@ -145,8 +153,16 @@ runs:
         AZURE_FEDERATED_TOKEN_FILE: ""
         AZURE_AUTHORITY_HOST: ""
         AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         DEADAIR_REDACT_KEY_FILE: ""
-      run: bash "${{ github.action_path }}/.github/actions/deadair/build.sh"
+      run: bash "$GITHUB_ACTION_PATH/.github/actions/deadair/build.sh"
 
     - name: Scan
       id: scan
@@ -165,6 +181,8 @@ runs:
         DEADAIR_SENTINEL_WORKSPACE: ${{ inputs.sentinel-workspace }}
         DEADAIR_SENTINEL_WORKSPACE_ID: ${{ inputs.sentinel-workspace-id }}
         DEADAIR_SENTINEL_REMOTES: ${{ inputs.sentinel-remotes-file }}
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         DEADAIR_REDACT_KEY_FILE: ""
         DEADAIR_ACTION_API_KEY_FILE: ${{ inputs.api-key-file }}
         DEADAIR_ACTION_OPENSEARCH_PASSWORD_FILE: ${{ inputs.opensearch-password-file }}
@@ -174,7 +192,7 @@ runs:
         DEADAIR_ACTION_SCAN_ARGS: ${{ inputs.scan-args }}
         DEADAIR_ACTION_REDACT_REPORT: ${{ inputs.redact-report }}
         DEADAIR_ACTION_REDACT_KEY_FILE: ${{ inputs.redact-key-file }}
-      run: bash "${{ github.action_path }}/.github/actions/deadair/scan.sh"
+      run: bash "$GITHUB_ACTION_PATH/.github/actions/deadair/scan.sh"
 
     - name: Write job summary
       if: always()
@@ -205,8 +223,16 @@ runs:
         AZURE_FEDERATED_TOKEN_FILE: ""
         AZURE_AUTHORITY_HOST: ""
         AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         DEADAIR_REDACT_KEY_FILE: ""
-      run: bash "${{ github.action_path }}/.github/actions/deadair/summary.sh"
+      run: bash "$GITHUB_ACTION_PATH/.github/actions/deadair/summary.sh"
 
     - name: Upload JSON evidence
       if: steps.scan.outputs.report-created == 'true'
@@ -235,6 +261,14 @@ runs:
         AZURE_FEDERATED_TOKEN_FILE: ""
         AZURE_AUTHORITY_HOST: ""
         AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         DEADAIR_REDACT_KEY_FILE: ""
       with:
         name: ${{ inputs.artifact-name }}
@@ -272,8 +306,16 @@ runs:
         AZURE_FEDERATED_TOKEN_FILE: ""
         AZURE_AUTHORITY_HOST: ""
         AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         DEADAIR_REDACT_KEY_FILE: ""
-      run: bash "${{ github.action_path }}/.github/actions/deadair/gate.sh"
+      run: bash "$GITHUB_ACTION_PATH/.github/actions/deadair/gate.sh"
 
 branding:
   icon: activity

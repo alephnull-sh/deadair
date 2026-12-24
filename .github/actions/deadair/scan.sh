@@ -32,8 +32,12 @@ if [[ -n ${DEADAIR_ACTION_SCAN_ARGS:-} ]]; then
 		-json-out | -json-out=* | --json-out | --json-out=* | \
 		-html-out | -html-out=* | --html-out | --html-out=* | \
 		-sarif-out | -sarif-out=* | --sarif-out | --sarif-out=* | \
+		-github-summary-out | -github-summary-out=* | --github-summary-out | --github-summary-out=* | \
+		-github-outputs | -github-outputs=* | --github-outputs | --github-outputs=* | \
+		-github-annotations | -github-annotations=* | --github-annotations | --github-annotations=* | \
+		-disclose-candidate-paths | -disclose-candidate-paths=* | --disclose-candidate-paths | --disclose-candidate-paths=* | \
 		-out | -out=* | --out | --out=* | \
-		-h | --help | \
+		-h | -help | --help | \
 			-redact | -redact=* | --redact | --redact=* | \
 			-redact-key-file | -redact-key-file=* | --redact-key-file | --redact-key-file=* | \
 			-policy | -policy=* | --policy | --policy=* | \
