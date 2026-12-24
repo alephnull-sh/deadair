@@ -436,3 +436,28 @@ func TestParseSentinelCandidateLoadsWorkspaceFunctionsAfterValidation(t *testing
 		t.Fatalf("function metadata requests/rule = %d / %+v", requests, rules)
 	}
 }
+
+func TestPrepareCandidateInventoryReplacesRemoteReferences(t *testing.T) {
+	const remoteResourceID = "/subscriptions/sub/resourcegroups/rg/providers/microsoft.operationalinsights/workspaces/remote"
+	client := &Client{RemoteWorkspaces: []RemoteWorkspace{
+		{Alias: "mapped", SubscriptionID: "sub", ResourceGroup: "rg", WorkspaceName: "remote"},
+	}}
+	mapped := backend.Rule{ID: "mapped", Enabled: true, Dependencies: []backend.DependencyRef{
+		{Kind: "sentinel_workspace_table", Scope: "mapped", Name: "RemoteTable"},
+	}}
+	local := backend.Rule{ID: "local", Enabled: true, Patterns: []string{"LocalTable"}}
+	unmapped := backend.Rule{ID: "unmapped", Enabled: true, Dependencies: []backend.DependencyRef{
+		{Kind: "sentinel_workspace_table", Scope: "unmapped", Name: "UnknownTable"},
+	}}
+
+	for _, batch := range [][]backend.Rule{{mapped, local}, {local, mapped}} {
+		client.PrepareCandidateInventory(batch)
+		if states := client.referencedRemoteStates(); len(states) != 1 || states[0].resourceID != remoteResourceID {
+			t.Fatalf("remote states for %v = %+v, want %s", sortedRuleIDs(batch), states, remoteResourceID)
+		}
+		client.PrepareCandidateInventory([]backend.Rule{local, unmapped})
+		if states := client.referencedRemoteStates(); len(states) != 0 {
+			t.Fatalf("remote states for local and unmapped candidates = %+v, want none", states)
+		}
+	}
+}

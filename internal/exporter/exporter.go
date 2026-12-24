@@ -103,7 +103,7 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 
 func gatedFindingCounts(r *report.Report) map[string]int {
 	counts := make(map[string]int, len(findingMetricClasses))
-	if r.Policy != nil {
+	if r.Policy != nil || r.Scope.Mode == "candidate" {
 		for _, finding := range r.Findings {
 			if finding.Gates {
 				counts[finding.Class]++

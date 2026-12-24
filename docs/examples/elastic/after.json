@@ -1,0 +1,303 @@
+{
+  "schema_version": "deadair.report.v1",
+  "generated_at": "2026-12-24T11:32:27.358582Z",
+  "producer": {
+    "name": "deadair",
+    "version": "dev"
+  },
+  "backend": "elastic",
+  "backend_metadata": {
+    "name": "elastic",
+    "product": "Elastic Security",
+    "observed_version": "9.5.6",
+    "supported_version_lines": [
+      "8.x",
+      "9.x"
+    ],
+    "capabilities": [
+      {
+        "name": "rule_inventory",
+        "status": "supported"
+      },
+      {
+        "name": "source_resolution",
+        "status": "partial",
+        "detail": "index selectors, aliases, data streams, data views, and direct ES|QL FROM pipelines; indicator-match, lookup, enrichment, dynamic ES|QL and ML inputs are reported unsupported"
+      },
+      {
+        "name": "freshness",
+        "status": "supported"
+      },
+      {
+        "name": "docs_storage",
+        "status": "supported"
+      },
+      {
+        "name": "schema",
+        "status": "supported"
+      },
+      {
+        "name": "required_fields",
+        "status": "supported"
+      },
+      {
+        "name": "ingest_lag",
+        "status": "supported"
+      },
+      {
+        "name": "candidate_parsing",
+        "status": "supported"
+      },
+      {
+        "name": "remote",
+        "status": "listed-only",
+        "detail": "remote inputs are listed but not evaluated"
+      },
+      {
+        "name": "dependency_resolution",
+        "status": "unavailable",
+        "detail": "backend does not expose this evidence"
+      },
+      {
+        "name": "cross_workspace",
+        "status": "unavailable",
+        "detail": "backend does not expose this evidence"
+      },
+      {
+        "name": "source_lineage",
+        "status": "unavailable",
+        "detail": "backend does not expose this evidence"
+      },
+      {
+        "name": "rule_provenance",
+        "status": "unavailable",
+        "detail": "backend does not expose this evidence"
+      }
+    ]
+  },
+  "target_id": "target-c8029f2d7329f63741f2",
+  "scope": {
+    "mode": "installed",
+    "include": [
+      "deadair-it-sysmon-process"
+    ],
+    "configuration_id": "config-d07cbac2bf5951d2b570"
+  },
+  "instance": "elastic",
+  "summary": {
+    "rules": 1,
+    "enabled_rules": 1,
+    "sources": 1,
+    "healthy_sources": 1,
+    "degraded_sources": 0,
+    "dead_detections": 0,
+    "unmapped_rules": 0,
+    "unused_sources": 0,
+    "unused_bytes": 0,
+    "input_resolution": {
+      "resolved": 1,
+      "empty": 0,
+      "unsupported": 0,
+      "unavailable": 0,
+      "remote": 0,
+      "ambiguous": 0,
+      "incompatible": 0
+    },
+    "unused_telemetry_assessment": "complete"
+  },
+  "assessments": [
+    {
+      "name": "source_resolution",
+      "status": "assessed"
+    },
+    {
+      "name": "source_freshness",
+      "status": "assessed"
+    },
+    {
+      "name": "required_fields",
+      "status": "assessed"
+    },
+    {
+      "name": "ingest_lag",
+      "status": "incomplete",
+      "detail": "one or more paired recent-event samples could not be collected"
+    },
+    {
+      "name": "schema_drift",
+      "status": "disabled",
+      "detail": "enable with --schema and --state-file"
+    },
+    {
+      "name": "candidate_parsing",
+      "status": "disabled",
+      "detail": "no candidate rule file was supplied"
+    }
+  ],
+  "sources": [
+    {
+      "name": "deadair-it-sysmon-process",
+      "status": "ok",
+      "age_seconds": 10.358582,
+      "docs": 60,
+      "size_bytes": 49184,
+      "ingest_lag": {
+        "status": "incomplete",
+        "method": "paired-recent-events",
+        "observed_at": "2026-12-24T11:32:27.336323Z",
+        "window_seconds": 86400,
+        "detail": "no recent events exposed both event.ingested and @timestamp"
+      },
+      "consumers": 1
+    }
+  ],
+  "dead_detections": null,
+  "input_resolutions": [
+    {
+      "rule_id": "d1c29d7a-a5eb-4fb8-ba86-2988b4fc2f01",
+      "logical_rule_id": "deadair-it-sysmon-process-start",
+      "backend_object_id": "d1c29d7a-a5eb-4fb8-ba86-2988b4fc2f01",
+      "expression": "deadair-it-sysmon-process",
+      "selector_kind": "index_expression",
+      "resolved_sources": [
+        "deadair-it-sysmon-process"
+      ],
+      "resolution_method": "resolve_index",
+      "observed_at": "2026-12-24T11:32:27.335448Z",
+      "status": "resolved"
+    }
+  ],
+  "unused_telemetry": null,
+  "policy": {
+    "version": 1,
+    "gate_classes": [
+      "producer-stale"
+    ],
+    "accepted_active": 0
+  },
+  "required_field_evidence": [
+    {
+      "rule_id": "deadair-it-sysmon-process-start",
+      "rule_name": "Windows scheduled task process starts",
+      "sources": [
+        {
+          "source": "deadair-it-sysmon-process",
+          "status": "assessed",
+          "present": [
+            "process.command_line"
+          ]
+        }
+      ]
+    }
+  ],
+  "source_impacts": [
+    {
+      "source": "deadair-it-sysmon-process",
+      "status": "ok",
+      "ingest_lag": {
+        "status": "incomplete",
+        "method": "paired-recent-events",
+        "observed_at": "2026-12-24T11:32:27.336323Z",
+        "window_seconds": 86400,
+        "detail": "no recent events exposed both event.ingested and @timestamp"
+      },
+      "freshness": [
+        {
+          "basis": "event_time",
+          "status": "assessed",
+          "freshness_status": "ok",
+          "observed_at": "2026-12-24T11:32:27.283164Z",
+          "last_event": "2026-12-24T11:32:17Z",
+          "age_seconds": 10.358582,
+          "method": "max-@timestamp"
+        }
+      ],
+      "detections": [
+        {
+          "rule_id": "deadair-it-sysmon-process-start",
+          "backend_object_id": "d1c29d7a-a5eb-4fb8-ba86-2988b4fc2f01",
+          "name": "Windows scheduled task process starts",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "consumes_source"
+        }
+      ]
+    }
+  ],
+  "producers": [
+    {
+      "id": "dispatch-ws-023",
+      "source": "deadair-it-sysmon-process",
+      "max_stale_seconds": 1800,
+      "observation": {
+        "basis": "event_time",
+        "status": "assessed",
+        "freshness_status": "ok",
+        "observed_at": "2026-12-24T11:32:27.34Z",
+        "last_event": "2026-12-24T11:30:26Z",
+        "window_seconds": 86400,
+        "age_seconds": 121.34,
+        "method": "producer_max_timestamp"
+      },
+      "field_presence": {
+        "field": "process.command_line",
+        "min_events": 10,
+        "min_percent": 90,
+        "status": "assessed",
+        "observed_at": "2026-12-24T11:32:27.34Z",
+        "window_seconds": 1800,
+        "events": 20,
+        "with_value": 20,
+        "method": "indexed",
+        "verdict": "within_threshold"
+      },
+      "other_table_consumers": [
+        {
+          "rule_id": "deadair-it-sysmon-process-start",
+          "backend_object_id": "d1c29d7a-a5eb-4fb8-ba86-2988b4fc2f01",
+          "name": "Windows scheduled task process starts",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "consumes_source"
+        }
+      ]
+    },
+    {
+      "id": "pack-ws-017",
+      "source": "deadair-it-sysmon-process",
+      "max_stale_seconds": 1800,
+      "observation": {
+        "basis": "event_time",
+        "status": "assessed",
+        "freshness_status": "ok",
+        "observed_at": "2026-12-24T11:32:27.35Z",
+        "last_event": "2026-12-24T11:32:17Z",
+        "window_seconds": 86400,
+        "age_seconds": 10.35,
+        "method": "producer_max_timestamp"
+      },
+      "field_presence": {
+        "field": "process.command_line",
+        "min_events": 10,
+        "min_percent": 90,
+        "status": "assessed",
+        "observed_at": "2026-12-24T11:32:27.35Z",
+        "window_seconds": 1800,
+        "events": 20,
+        "with_value": 20,
+        "method": "indexed",
+        "verdict": "within_threshold"
+      },
+      "other_table_consumers": [
+        {
+          "rule_id": "deadair-it-sysmon-process-start",
+          "backend_object_id": "d1c29d7a-a5eb-4fb8-ba86-2988b4fc2f01",
+          "name": "Windows scheduled task process starts",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "consumes_source"
+        }
+      ]
+    }
+  ]
+}

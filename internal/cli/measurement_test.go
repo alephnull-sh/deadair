@@ -112,9 +112,9 @@ func TestCollectFreshnessEvidenceUsesDedupedEnabledConcreteSources(t *testing.T)
 func TestFreshnessRequestsKeepScheduledAndNRTClocksSeparate(t *testing.T) {
 	rules := []backend.Rule{
 		{ID: "scheduled", Enabled: true},
-		{ID: "nrt", Enabled: true, TimestampOverride: "ingestion_time()"},
+		{ID: "nrt", Enabled: true, RuleType: "nrt", TimestampOverride: "ingestion_time()"},
 		{ID: "shared-scheduled", Enabled: true},
-		{ID: "shared-nrt", Enabled: true, TimestampOverride: "ingestion_time()"},
+		{ID: "shared-nrt", Enabled: true, RuleType: "nrt", TimestampOverride: "ingestion_time()"},
 	}
 	sources := []backend.Source{{Name: "ScheduledOnly"}, {Name: "NRTOnly"}, {Name: "Shared"}}
 	resolutions := []backend.InputResolution{

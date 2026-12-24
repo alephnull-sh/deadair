@@ -1,0 +1,112 @@
+[
+  {
+    "@timestamp": "2026-12-24T09:50:47Z",
+    "agent": {
+      "id": "9113564c-7cf4-4a29-a04f-000000000017",
+      "type": "winlogbeat"
+    },
+    "ecs": {
+      "version": "8.11.0"
+    },
+    "event": {
+      "action": "Process Create (rule: ProcessCreate)",
+      "category": [
+        "process"
+      ],
+      "code": "1",
+      "created": "2026-12-24T09:50:47.18Z",
+      "dataset": "windows.sysmon_operational",
+      "kind": "event",
+      "module": "windows",
+      "provider": "Microsoft-Windows-Sysmon",
+      "type": [
+        "start"
+      ]
+    },
+    "host": {
+      "name": "pack-ws-017",
+      "os": {
+        "type": "windows"
+      }
+    },
+    "process": {
+      "command_line": "C:\\Windows\\System32\\wevtutil.exe gli System",
+      "entity_id": "{00000011-6f11-4c2a-8800-00000000a0f1}",
+      "executable": "C:\\Windows\\System32\\wevtutil.exe",
+      "name": "wevtutil.exe",
+      "parent": {
+        "executable": "C:\\Windows\\System32\\svchost.exe",
+        "name": "svchost.exe",
+        "pid": 1820
+      },
+      "pid": 4000
+    },
+    "user": {
+      "domain": "NT AUTHORITY",
+      "id": "S-1-5-18",
+      "name": "SYSTEM"
+    },
+    "winlog": {
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "computer_name": "pack-ws-017",
+      "event_id": "1",
+      "provider_name": "Microsoft-Windows-Sysmon",
+      "record_id": "41201"
+    }
+  },
+  {
+    "@timestamp": "2026-12-24T11:23:47Z",
+    "agent": {
+      "id": "9113564c-7cf4-4a29-a04f-000000000023",
+      "type": "winlogbeat"
+    },
+    "ecs": {
+      "version": "8.11.0"
+    },
+    "event": {
+      "action": "Process Create (rule: ProcessCreate)",
+      "category": [
+        "process"
+      ],
+      "code": "1",
+      "created": "2026-12-24T11:23:47.18Z",
+      "dataset": "windows.sysmon_operational",
+      "kind": "event",
+      "module": "windows",
+      "provider": "Microsoft-Windows-Sysmon",
+      "type": [
+        "start"
+      ]
+    },
+    "host": {
+      "name": "dispatch-ws-023",
+      "os": {
+        "type": "windows"
+      }
+    },
+    "process": {
+      "command_line": "C:\\Windows\\System32\\wevtutil.exe epl Microsoft-Windows-TaskScheduler/Operational \"C:\\ProgramData\\DeadairLab\\Diagnostics\\ScheduledTasks\\task-log-53521.evtx\" /ow:true",
+      "entity_id": "{00000017-6f11-4c2a-8800-00000000d111}",
+      "executable": "C:\\Windows\\System32\\wevtutil.exe",
+      "name": "wevtutil.exe",
+      "parent": {
+        "executable": "C:\\Windows\\System32\\svchost.exe",
+        "name": "svchost.exe",
+        "pid": 1820
+      },
+      "pid": 4000
+    },
+    "user": {
+      "domain": "NT AUTHORITY",
+      "id": "S-1-5-18",
+      "name": "SYSTEM"
+    },
+    "winlog": {
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "computer_name": "dispatch-ws-023",
+      "event_id": "1",
+      "provider_name": "Microsoft-Windows-Sysmon",
+      "record_id": "53521"
+    }
+  }
+]

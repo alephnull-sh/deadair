@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "gate_classes": [
+    "producer-stale"
+  ],
+  "producers": [
+    {
+      "id": "pack-ws-017",
+      "source": "deadair-it-sysmon-process",
+      "match": {
+        "agent.id": "9113564c-7cf4-4a29-a04f-000000000017",
+        "event.dataset": "windows.sysmon_operational",
+        "host.name": "pack-ws-017"
+      },
+      "max_stale": "30m",
+      "basis": "event_time",
+      "field_presence": {
+        "field": "process.command_line",
+        "min_events": 10,
+        "min_percent": 90
+      }
+    },
+    {
+      "id": "dispatch-ws-023",
+      "source": "deadair-it-sysmon-process",
+      "match": {
+        "agent.id": "9113564c-7cf4-4a29-a04f-000000000023",
+        "event.dataset": "windows.sysmon_operational",
+        "host.name": "dispatch-ws-023"
+      },
+      "max_stale": "30m",
+      "basis": "event_time",
+      "field_presence": {
+        "field": "process.command_line",
+        "min_events": 10,
+        "min_percent": 90
+      }
+    }
+  ]
+}

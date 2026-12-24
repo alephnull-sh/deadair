@@ -26,7 +26,8 @@ type candidateResolver struct {
 
 // ParseCandidates parses a Sentinel rule without installing it. It accepts a
 // direct Scheduled or NRT ARM body, a deployment-template JSON document, or
-// one Azure-Sentinel analytic-rule YAML document.
+// one Azure-Sentinel analytic-rule YAML document. After parsing several files,
+// call PrepareCandidateInventory with all their rules before calling Sources.
 func (c *Client) ParseCandidates(ctx context.Context, data []byte) ([]backend.Rule, error) {
 	c.setRemoteReferences(nil)
 	if err := ctx.Err(); err != nil {
@@ -65,6 +66,12 @@ func (c *Client) ParseCandidates(ctx context.Context, data []byte) ([]backend.Ru
 	}
 	c.setRemoteReferences(rules)
 	return rules, nil
+}
+
+// PrepareCandidateInventory replaces the remote workspace scope used by
+// Sources with the references from the complete validated candidate batch.
+func (c *Client) PrepareCandidateInventory(rules []backend.Rule) {
+	c.setRemoteReferences(rules)
 }
 
 func parseSentinelCandidateData(trimmed []byte, functions map[string]WorkspaceFunction, functionsAvailable bool) ([]backend.Rule, error) {

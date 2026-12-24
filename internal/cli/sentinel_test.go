@@ -16,6 +16,7 @@ import (
 
 	backendpkg "github.com/alephnull-sh/deadair/internal/backend"
 	"github.com/alephnull-sh/deadair/internal/backend/sentinel"
+	"github.com/alephnull-sh/deadair/internal/graph"
 	"github.com/alephnull-sh/deadair/internal/report"
 )
 
@@ -225,29 +226,29 @@ func TestSentinelTargetIDUsesStableWorkspaceCoordinates(t *testing.T) {
 }
 
 func TestAssessmentConfigurationIDUsesResolvedSentinelRemoteMappings(t *testing.T) {
-	base, err := assessmentConfigurationID(connOpts{}, &sentinel.Client{})
+	base, err := loadAssessmentConfiguration(connOpts{}, &sentinel.Client{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	withRemote, err := assessmentConfigurationID(connOpts{}, &sentinel.Client{RemoteWorkspaces: []sentinel.RemoteWorkspace{{
+	withRemote, err := loadAssessmentConfiguration(connOpts{}, &sentinel.Client{RemoteWorkspaces: []sentinel.RemoteWorkspace{{
 		Alias: "soc", SubscriptionID: "remote-sub", ResourceGroup: "remote-rg", WorkspaceName: "remote-law",
 	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base == withRemote {
+	if base.id == withRemote.id {
 		t.Fatal("resolved Sentinel remote mapping did not affect assessment identity")
 	}
 }
 
 func TestAssessmentConfigurationIDIgnoresSentinelRemoteFileForOtherBackends(t *testing.T) {
-	id, err := assessmentConfigurationID(connOpts{sentinelRemotesFile: filepath.Join(t.TempDir(), "missing.json")}, nil)
+	config, err := loadAssessmentConfiguration(connOpts{sentinelRemotesFile: filepath.Join(t.TempDir(), "missing.json")}, nil)
 	if err != nil {
 		t.Fatalf("non-Sentinel assessment read Sentinel remotes: %v", err)
 	}
 	const legacyID = "config-bda510fc298c3f9a1c65"
-	if id != legacyID {
-		t.Fatalf("non-Sentinel assessment ID = %q, want v0.6-compatible %q", id, legacyID)
+	if config.id != legacyID {
+		t.Fatalf("non-Sentinel assessment ID = %q, want v0.6-compatible %q", config.id, legacyID)
 	}
 }
 
@@ -580,6 +581,30 @@ func TestSentinelPredicateFreshnessIsReportedWithoutCreatingFinding(t *testing.T
 				t.Fatalf("%s predicate freshness output = %q", name, output.String())
 			}
 		})
+	}
+}
+
+func TestSentinelProducerIdentityDoesNotTriggerRoutinePredicateFreshness(t *testing.T) {
+	sources := []backendpkg.Source{{Name: "CommonSecurityLog"}, {Name: "Syslog"}}
+	cef, ok := sentinel.ExtractPredicateFreshness(`CommonSecurityLog | where DeviceVendor == 'Example'`)
+	if !ok {
+		t.Fatal("CEF predicate was rejected")
+	}
+	producer, ok := sentinel.ExtractPredicateFreshness(`Syslog | where Computer == 'Linux-01' and CollectorHostName == 'Relay-01' and _ResourceId == '/example'`)
+	if !ok {
+		t.Fatal("Azure Monitor producer predicate was rejected")
+	}
+	rules := []backendpkg.Rule{
+		{ID: "cef", Enabled: true, Patterns: []string{"CommonSecurityLog"}, PredicateFreshness: []backendpkg.PredicateFreshnessSelector{cef}},
+		{ID: "host", Enabled: true, Patterns: []string{"Syslog"}, PredicateFreshness: []backendpkg.PredicateFreshnessSelector{producer}},
+	}
+	g := graph.Build(rules, sources)
+	if len(g.SourcesFor("host")) != 1 {
+		t.Fatal("producer rule did not resolve to its table")
+	}
+	requests := predicateFreshnessRequests(rules, g, sources, time.Hour, nil)
+	if len(requests) != 1 || requests[0].RuleID != "cef" {
+		t.Fatalf("routine predicate requests = %+v, want only the CEF rule", requests)
 	}
 }
 

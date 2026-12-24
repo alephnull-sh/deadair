@@ -93,33 +93,53 @@ func sentinelTargetID(subscription, resourceGroup, workspace string, remotes ...
 	return backendTargetID("sentinel", parts...)
 }
 
-func assessmentConfigurationID(o connOpts, scanBackend backendpkg.Backend) (string, error) {
+type assessmentConfiguration struct {
+	policy *report.Policy
+	check  health.Check
+	id     string
+}
+
+func loadAssessmentConfiguration(o connOpts, scanBackend backendpkg.Backend) (assessmentConfiguration, error) {
+	config := assessmentConfiguration{check: health.Check{MaxStale: o.maxStale}}
+	policyDigest, downtimeDigest := "none", "none"
+	if o.policyFile != "" {
+		data, err := os.ReadFile(o.policyFile)
+		if err != nil {
+			return assessmentConfiguration{}, fmt.Errorf("reading policy file: %w", err)
+		}
+		config.policy, err = report.ParsePolicy(data, time.Now().UTC())
+		if err != nil {
+			return assessmentConfiguration{}, err
+		}
+		policyDigest = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	if o.downtimeFile != "" {
+		data, err := os.ReadFile(o.downtimeFile)
+		if err != nil {
+			return assessmentConfiguration{}, fmt.Errorf("reading downtime file for scan identity: %w", err)
+		}
+		config.check.Downtime, err = health.ParseDowntime(data)
+		if err != nil {
+			return assessmentConfiguration{}, err
+		}
+		downtimeDigest = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	config.id = assessmentConfigurationID(o, scanBackend, downtimeDigest, policyDigest)
+	return config, nil
+}
+
+func assessmentConfigurationID(o connOpts, scanBackend backendpkg.Backend, downtimeDigest, policyDigest string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "max-stale=%s\nstateful=%t\nschema=%t\nvolume-warmup=%s\nvolume-hysteresis=%d\nvolume-min-samples=%d\nvolume-z-threshold=%g\n",
 		o.maxStale, o.stateFile != "", o.schemaTrack, o.volumeWarmup, o.volumeHysteresis, o.volumeMinSamples, o.volumeZThreshold)
-	for _, item := range []struct {
-		name string
-		path string
-	}{{"downtime", o.downtimeFile}, {"policy", o.policyFile}} {
-		fmt.Fprintf(h, "%s=", item.name)
-		if item.path == "" {
-			h.Write([]byte("none\n"))
-			continue
-		}
-		data, err := os.ReadFile(item.path)
-		if err != nil {
-			return "", fmt.Errorf("reading %s file for scan identity: %w", item.name, err)
-		}
-		digest := sha256.Sum256(data)
-		fmt.Fprintf(h, "%x\n", digest[:])
-	}
+	fmt.Fprintf(h, "downtime=%s\npolicy=%s\n", downtimeDigest, policyDigest)
 	if client, ok := scanBackend.(*sentinel.Client); ok {
 		fmt.Fprintln(h, "sentinel-remotes=")
 		for _, identity := range sentinel.RemoteWorkspaceIdentitySet(client.RemoteWorkspaces) {
 			fmt.Fprintf(h, "%x\n", sha256.Sum256([]byte(identity)))
 		}
 	}
-	return fmt.Sprintf("config-%x", h.Sum(nil)[:10]), nil
+	return fmt.Sprintf("config-%x", h.Sum(nil)[:10])
 }
 
 func (s instanceSpec) secret(env, file, label string) (string, error) {
@@ -343,7 +363,6 @@ func scanFleet(instances []fleetInstance, o connOpts, run func(fleetInstance, co
 		io := o
 		if inst.policyFile != "" {
 			io.policyFile = inst.policyFile
-			io.policy = nil
 		}
 		if inst.downtimeFile != "" {
 			io.downtimeFile = inst.downtimeFile

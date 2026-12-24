@@ -73,34 +73,33 @@ func versionFromBuildInfo(stamped string, info *debug.BuildInfo, ok bool) string
 // an error).
 func printHelp(w io.Writer) {
 	h := func(s string) string { return color(w, "1", s) }
-	fmt.Fprintf(w, "%s — telemetry health monitoring for SIEM detections\n\n", h("deadair"))
-	fmt.Fprintln(w, "Maps detection rules to the log sources they read and reports which rules")
-	fmt.Fprintln(w, "cannot currently detect anything. Read-only; Elastic, OpenSearch, and Microsoft Sentinel.")
+	fmt.Fprintf(w, "%s · Check the logs your detections rely on\n\n", h("deadair"))
+	fmt.Fprintln(w, "Find missing inputs, late events and quiet feeds in a busy source.")
+	fmt.Fprintln(w, "Read-only scans for Microsoft Sentinel, Elastic and OpenSearch.")
 	fmt.Fprintf(w, "\n%s\n", h("USAGE"))
 	fmt.Fprintln(w, "  deadair <command> [flags]")
 	fmt.Fprintf(w, "\n%s\n", h("COMMANDS"))
 	fmt.Fprintln(w, "  setup     print least-privilege credential setup for a backend")
 	fmt.Fprintln(w, "  check     verify readiness for a live scan")
-	fmt.Fprintln(w, "  scan      one-shot report; exit 0 passed, 1 gated findings, 2 error")
-	fmt.Fprintln(w, "  serve     Prometheus exporter with periodic scans")
-	fmt.Fprintln(w, "  diff      compare two reports; exit 1 on regressions")
-	fmt.Fprintln(w, "  inspect   investigate a source or producer in a saved report")
+	fmt.Fprintln(w, "  scan      check installed detections or a candidate rule file")
+	fmt.Fprintln(w, "  inspect   trace a saved result to a rule, source or expected feed")
+	fmt.Fprintln(w, "  diff      compare saved reports for regressions and recoveries")
+	fmt.Fprintln(w, "  serve     run periodic scans and export Prometheus metrics")
 	fmt.Fprintln(w, "  tune      suggest baseline settings from accumulated state")
 	fmt.Fprintln(w, "  version   print version")
 	fmt.Fprintf(w, "\n%s\n", h("GET STARTED"))
 	fmt.Fprintln(w, "  deadair setup <backend>  # elastic, opensearch, or sentinel")
-	fmt.Fprintln(w, "  deadair check     # confirm the credential can scan")
-	fmt.Fprintln(w, "  deadair scan      # assess live rules and telemetry")
+	fmt.Fprintln(w, "  deadair check")
+	fmt.Fprintln(w, "  deadair scan --json-out report.json")
+	fmt.Fprintln(w, "  deadair inspect report.json")
 	if os.Getenv("DEADAIR_ES_URL") != "" {
 		fmt.Fprintln(w, "\nconfigured: elastic")
 	} else if os.Getenv("DEADAIR_OPENSEARCH_URL") != "" {
 		fmt.Fprintln(w, "\nconfigured: opensearch")
 	} else if strings.EqualFold(os.Getenv("DEADAIR_BACKEND"), "sentinel") && os.Getenv("DEADAIR_SENTINEL_WORKSPACE") != "" {
 		fmt.Fprintln(w, "\nconfigured: sentinel")
-	} else {
-		fmt.Fprintln(w, "\nnot configured yet — start with: deadair setup <backend>")
 	}
-	fmt.Fprintf(w, "\nRun \"deadair <command> -h\" for flags. Guide: %s\n", usageGuideURL)
+	fmt.Fprintf(w, "\nRun \"deadair <command> -h\" for flags.\n%s\n", usageGuideURL)
 }
 
 var commands = []string{"scan", "serve", "check", "diff", "inspect", "tune", "setup", "version", "help"}
@@ -207,7 +206,6 @@ type connOpts struct {
 	fleetFile              string
 	instanceName           string
 	policyFile             string
-	policy                 *report.Policy
 }
 
 func (o connOpts) hasCandidateRules() bool {
@@ -466,19 +464,6 @@ func (o *connOpts) client(stderr io.Writer) (backendpkg.Backend, error) {
 	}
 }
 
-func (o *connOpts) healthCheck() (health.Check, error) {
-	check := health.Check{MaxStale: o.maxStale}
-	if o.downtimeFile == "" {
-		return check, nil
-	}
-	windows, err := health.LoadDowntimeFile(o.downtimeFile)
-	if err != nil {
-		return health.Check{}, err
-	}
-	check.Downtime = windows
-	return check, nil
-}
-
 type stateAssessments struct {
 	volume map[string]state.VolumeAssessment
 	schema map[string]state.SchemaAssessment
@@ -574,7 +559,7 @@ func freshnessRequests(rules []backendpkg.Rule, g *graph.Graph, inventory []back
 		if !rule.Enabled {
 			continue
 		}
-		ingestion := strings.EqualFold(strings.TrimSpace(rule.TimestampOverride), "ingestion_time()")
+		ingestion := rule.Clock() == backendpkg.FreshnessIngestionTime
 		for _, source := range g.SourcesFor(rule.ID) {
 			use := wanted[source]
 			if ingestion {
@@ -693,7 +678,7 @@ func collectIngestLagEvidence(ctx context.Context, c backendpkg.Backend, rules [
 	}
 	wanted := map[string]bool{}
 	for _, rule := range rules {
-		if !rule.Enabled || (rule.TimestampOverride != "" && rule.TimestampOverride != "@timestamp") ||
+		if !rule.Enabled || rule.Clock() != backendpkg.FreshnessEventTime ||
 			rule.Interval <= 0 || rule.Lookback < rule.Interval {
 			continue
 		}
@@ -752,11 +737,11 @@ func predicateFreshnessRequests(rules []backendpkg.Rule, g *graph.Graph, invento
 		for _, source := range g.SourcesFor(rule.ID) {
 			resolved[source] = true
 		}
-		basis := backendpkg.FreshnessEventTime
-		if strings.EqualFold(strings.TrimSpace(rule.TimestampOverride), "ingestion_time()") {
-			basis = backendpkg.FreshnessIngestionTime
-		}
+		basis := rule.Clock()
 		for _, selector := range rule.PredicateFreshness {
+			if selector.ProducerOnly {
+				continue
+			}
 			source, ok := sources[selector.Source]
 			if !ok || !resolved[selector.Source] {
 				continue
@@ -1034,12 +1019,10 @@ func loadCandidateRules(ctx context.Context, parser backendpkg.CandidateParser, 
 			}
 			return nil, nil, err
 		}
+		location := candidateLocation(file)
 		for _, rule := range parsed {
 			if rule.ID != "" {
-				locations[rule.ID] = file
-			}
-			if rule.BackendObjectID != "" {
-				locations[rule.BackendObjectID] = file
+				locations[rule.ID] = location
 			}
 		}
 		allRules = append(allRules, parsed...)
@@ -1152,20 +1135,15 @@ func scanOnce(ctx context.Context, c backendpkg.Backend, o connOpts, instance, t
 			return scanResult{}, fmt.Errorf("refreshing backend scan metadata: %w", err)
 		}
 	}
-	var err error
-	if o.policyFile != "" {
-		o.policy, err = report.LoadPolicy(o.policyFile, time.Now().UTC())
-		if err != nil {
-			return scanResult{}, err
-		}
-	}
-	configurationID, err := assessmentConfigurationID(o, c)
+	config, err := loadAssessmentConfiguration(o, c)
 	if err != nil {
 		return scanResult{}, err
 	}
 	candidateMode := o.hasCandidateRules()
+	var producerExpectations []backendpkg.ProducerExpectation
 	if !candidateMode {
-		if err := validateProducers(c, o.policy); err != nil {
+		producerExpectations = config.policy.ProducerExpectations()
+		if err := validateProducers(c, producerExpectations); err != nil {
 			return scanResult{}, err
 		}
 	}
@@ -1224,7 +1202,17 @@ func scanOnce(ctx context.Context, c backendpkg.Backend, o connOpts, instance, t
 	if err := backendpkg.ValidateRuleIDs(rules); err != nil {
 		return scanResult{}, fmt.Errorf("invalid rule inventory: %w", err)
 	}
-	if !sourcesLoaded {
+	if candidateMode {
+		// A single file can reference only part of the inventory. Replace the
+		// parser's per-file state with this scan's complete, validated batch.
+		if planner, ok := c.(interface{ PrepareCandidateInventory([]backendpkg.Rule) }); ok {
+			planner.PrepareCandidateInventory(rules)
+		}
+	}
+	search, isSearch := c.(searchCatalog)
+	if candidateMode && isSearch {
+		all, sourcesErr = search.SourceCatalog(ctx)
+	} else if !sourcesLoaded {
 		all, sourcesErr = c.Sources(ctx)
 	}
 	if sourcesErr != nil {
@@ -1238,45 +1226,49 @@ func scanOnce(ctx context.Context, c backendpkg.Backend, o connOpts, instance, t
 	if err != nil {
 		return scanResult{}, fmt.Errorf("resolving rule inputs: %w", err)
 	}
+	// BuildResolved retains the catalog slice. Attach measurements in place
+	// so every verdict sees the full inventory without rebuilding the graph.
 	g := graph.BuildResolved(rules, all, resolutions)
-	freshnessEvidence, freshnessAssessment, err := collectFreshnessEvidence(ctx, c, rules, g, all, o.maxStale, o.policy)
+	var freshnessEvidence map[string]backendpkg.FreshnessEvidence
+	var freshnessAssessment report.RuntimeAssessment
+	if isSearch {
+		freshnessAssessment, err = assessSearchClocks(ctx, search, g, candidateMode)
+	} else {
+		freshnessEvidence, freshnessAssessment, err = collectFreshnessEvidence(ctx, c, rules, g, all, o.maxStale, config.policy)
+	}
 	if err != nil {
 		return scanResult{}, fmt.Errorf("reading source-freshness evidence: %w", err)
 	}
-	for i := range all {
-		if evidence, found := freshnessEvidence[all[i].Name]; found {
-			all[i].Freshness = evidence
-			if evidence.Status == backendpkg.EvidenceAssessed && !evidence.LastEvent.IsZero() {
-				all[i].LastEvent = evidence.LastEvent
+	// Search clocks are already attached in place. Avoid walking the entire
+	// catalog again for a candidate that only reads one source.
+	if len(freshnessEvidence) > 0 {
+		for i := range all {
+			if evidence, found := freshnessEvidence[all[i].Name]; found {
+				all[i].Freshness = evidence
+				if evidence.Status == backendpkg.EvidenceAssessed && !evidence.LastEvent.IsZero() {
+					all[i].LastEvent = evidence.LastEvent
+				}
 			}
 		}
 	}
-	// Runtime evidence is attached in-place to the full catalog slice referenced
-	// by g.Sources so verdicts see updated freshness without rebuilding edges.
-	g.Sources = all
-
 	// Filters scope what the report lists and which sources get stateful
 	// assessments; verdicts always see the full inventory, so scoping can
 	// never manufacture a dead detection (report.BuildOptions.Scope).
 	filtersSet := len(o.include) > 0 || len(o.exclude) > 0
-	scoped := graph.FilterSources(all, o.include, o.exclude)
+	scoped := all
 	var scope map[string]bool
-	if c.Name() == "sentinel" && !filtersSet {
+	if filtersSet {
+		scoped = graph.FilterSources(all, o.include, o.exclude)
+	} else if c.Name() == "sentinel" || candidateMode && isSearch {
 		scoped = enabledConcreteSources(rules, g, all)
-		scope = make(map[string]bool, len(scoped))
-		for _, source := range scoped {
-			scope[source.Name] = true
-		}
-	} else if filtersSet {
+	}
+	if filtersSet || c.Name() == "sentinel" || candidateMode && isSearch {
 		scope = make(map[string]bool, len(scoped))
 		for _, source := range scoped {
 			scope[source.Name] = true
 		}
 	}
-	check, err := o.healthCheck()
-	if err != nil {
-		return scanResult{}, err
-	}
+	check := config.check
 	stateAssess, store, err := o.stateAssessments(ctx, c, scoped, check, targetID)
 	if err != nil {
 		return scanResult{}, err
@@ -1290,8 +1282,7 @@ func scanOnce(ctx context.Context, c backendpkg.Backend, o connOpts, instance, t
 			all[i].IngestLag = evidence
 		}
 	}
-	g.Sources = all
-	predicateFreshnessEvidence, predicateFreshnessAssessment, err := collectPredicateFreshnessEvidence(ctx, c, rules, g, all, o.maxStale, o.policy)
+	predicateFreshnessEvidence, predicateFreshnessAssessment, err := collectPredicateFreshnessEvidence(ctx, c, rules, g, all, o.maxStale, config.policy)
 	if err != nil {
 		return scanResult{}, fmt.Errorf("reading predicate-qualified freshness evidence: %w", err)
 	}
@@ -1306,7 +1297,7 @@ func scanOnce(ctx context.Context, c backendpkg.Backend, o connOpts, instance, t
 	suppressUnused := candidateMode
 	var producerEvidence []backendpkg.ProducerEvidence
 	if !suppressUnused {
-		producerEvidence, err = collectProducers(ctx, c, o.policy, rules)
+		producerEvidence, err = collectProducers(ctx, c, producerExpectations, rules)
 		if err != nil {
 			return scanResult{}, err
 		}
@@ -1342,7 +1333,7 @@ func scanOnce(ctx context.Context, c backendpkg.Backend, o connOpts, instance, t
 				return "installed"
 			}(),
 			Include: append([]string(nil), o.include...), Exclude: append([]string(nil), o.exclude...),
-			SchemaTracking: o.schemaTrack, Stateful: o.stateFile != "", ConfigurationID: configurationID,
+			SchemaTracking: o.schemaTrack, Stateful: o.stateFile != "", ConfigurationID: config.id,
 			CandidateRuleIDs: func() []string {
 				if !candidateMode {
 					return nil
@@ -1354,7 +1345,7 @@ func scanOnce(ctx context.Context, c backendpkg.Backend, o connOpts, instance, t
 				return ids
 			}(),
 		},
-		Policy: o.policy, Store: store, TargetID: targetID, Instance: instance,
+		Policy: config.policy, Store: store, TargetID: targetID, Instance: instance,
 		SourceURL: o.navigationFor(c).sourceURL, RuleURL: o.navigationFor(c).ruleURL,
 	})
 	return scanResult{
@@ -1372,13 +1363,19 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	addBackendFlags(fs, &o)
 	addAssessmentFlags(fs, &o)
 	jsonOut := fs.Bool("json", false, "print the full JSON report to stdout")
+	verbose := fs.Bool("verbose", false, "expand terminal findings and coverage details")
 	jsonFile := fs.String("json-out", "", "write the JSON report to a file (created 0600 on POSIX)")
 	legacyOutFile := fs.String("out", "", "deprecated alias for --json-out")
 	htmlFile := fs.String("html-out", "", "write a static HTML report to a file (created 0600 on POSIX)")
 	sarifFile := fs.String("sarif-out", "", "write a SARIF v2.1.0 report to a file (created 0600 on POSIX)")
 	redactNames := fs.Bool("redact", false, "replace sensitive names with HMAC pseudonyms")
 	redactKeyFile := fs.String("redact-key-file", os.Getenv("DEADAIR_REDACT_KEY_FILE"), "read the HMAC redaction key from a file")
-	fs.Var(&o.ruleFiles, "rule", "evaluate a backend-native candidate rule file or directory; repeatable")
+	fs.Func("rule", "evaluate a backend-native candidate rule file or directory; repeatable", func(value string) error {
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("rule file or directory must not be blank")
+		}
+		return o.ruleFiles.Set(value)
+	})
 	if parsed, code := parseFlags(fs, args); !parsed {
 		return code
 	}
@@ -1405,8 +1402,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return report.ExitError
 	}
 	if o.policyFile != "" {
-		o.policy, err = report.LoadPolicy(o.policyFile, time.Now().UTC())
-		if err != nil {
+		if _, err := report.LoadPolicy(o.policyFile, time.Now().UTC()); err != nil {
 			printProtectedError(stderr, redactionEnabled, "policy could not be loaded or validated", err)
 			return report.ExitError
 		}
@@ -1522,6 +1518,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 			return report.ExitError
 		}
 	}
+	hinted := false
 	if *jsonOut {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -1529,6 +1526,10 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 			printProtectedError(stderr, redactionEnabled, "report output failed", err)
 			return report.ExitError
 		}
+	} else if *verbose && interactiveOutput(stdout) {
+		printVisualSummary(stdout, r)
+	} else if outFile != "" && !redactionEnabled && interactiveOutput(stdout) {
+		hinted = renderOverview(stdout, r, outFile, "", true)
 	} else {
 		printSummary(stdout, r)
 	}
@@ -1536,11 +1537,8 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		printProtectedError(stderr, redactionEnabled, "state could not be saved", err)
 		return report.ExitError
 	}
-	if !*jsonOut && !redactionEnabled {
+	if !*jsonOut && !redactionEnabled && !hinted {
 		printSavedReport(stdout, outFile, len(r.SourceImpacts)+len(r.Producers) > 0)
-	}
-	if o.hasCandidateRules() {
-		return r.CandidateExitCode()
 	}
 	return r.ExitCode()
 }
@@ -1585,7 +1583,7 @@ func printProtectedError(w io.Writer, protected bool, safeMessage string, err er
 
 func printSummary(w io.Writer, r *report.Report) {
 	if interactiveOutput(w) {
-		printVisualSummary(w, r)
+		renderOverview(w, r, "", "", true)
 		return
 	}
 	printPlainSummary(w, r)
@@ -1595,9 +1593,10 @@ func printPlainSummary(w io.Writer, r *report.Report) {
 	s := r.Summary
 	visibleUnmapped := r.VisibleUnmappedRules()
 	printScanHeading(w, r)
+	printFeedSummary(w, r)
 	if len(r.DeadDetections) > 0 {
-		if terminalGateExitCode(r) == report.ExitError {
-			visualHeading(w, "31;1", "Cannot fire", len(r.DeadDetections))
+		if r.ExitCode() == report.ExitError {
+			visualHeading(w, toneFailure, "Cannot fire", len(r.DeadDetections))
 		}
 		for i, d := range r.DeadDetections {
 			// severity-sorted, so the cut tail is always the least severe
@@ -1610,7 +1609,7 @@ func printPlainSummary(w io.Writer, r *report.Report) {
 	}
 	if len(r.ImpairedDetections) > 0 {
 		if !strings.HasSuffix(terminalFindingHeadline(r), "reduced visibility") {
-			visualHeading(w, "33;1", "Reduced visibility", len(r.ImpairedDetections))
+			visualHeading(w, toneWarning, "Reduced visibility", len(r.ImpairedDetections))
 		}
 		for i, d := range r.ImpairedDetections {
 			if i >= 15 {
@@ -1667,7 +1666,7 @@ func printPlainSummary(w io.Writer, r *report.Report) {
 			shown++
 		}
 	}
-	printPlainSentinelSignals(w, r)
+	printSentinelSignals(w, r, 10)
 	if s.UnusedTelemetryAssessment == report.UnusedAssessmentUnavailable && !strings.EqualFold(r.Backend, "sentinel") {
 		fmt.Fprintf(w, "\nunused telemetry: not assessed because %s\n", s.UnusedTelemetryExplanation())
 	} else if s.UnusedSources > 0 {
@@ -1715,7 +1714,7 @@ func printPlainSourceFindings(w io.Writer, items []sourceAttention) {
 
 func printPlainGateStatus(w io.Writer, r *report.Report) {
 	fmt.Fprintln(w)
-	switch terminalGateExitCode(r) {
+	switch r.ExitCode() {
 	case report.ExitHealthy:
 		fmt.Fprintln(w, "Policy: no findings matched the gate · exit 0")
 	case report.ExitFindings:
@@ -1725,70 +1724,12 @@ func printPlainGateStatus(w io.Writer, r *report.Report) {
 	}
 }
 
-func printPlainSentinelSignals(w io.Writer, r *report.Report) {
-	freshness := ruleSourceFreshnessWarnings(r)
-	summaryRuns := summaryRuleRunWarnings(r)
-	if len(freshness)+len(summaryRuns) == 0 {
-		return
-	}
-	printSentinelSignalsHeading(w, r, len(freshness)+len(summaryRuns))
-	shown := 0
-	for _, item := range freshness {
-		if shown >= 10 {
-			fmt.Fprintf(w, "  … and %d more (use --json for the full list)\n", len(freshness)+len(summaryRuns)-shown)
-			return
-		}
-		shown++
-		fmt.Fprintf(w, "  Filtered data — %s\n", ruleSourceLabel(item))
-		fmt.Fprintf(w, "    %s\n", filteredFreshnessDetail(item))
-		fmt.Fprintln(w, "    Review this rule's filter and matching connector.")
-	}
-	for _, item := range summaryRuns {
-		if shown >= 10 {
-			fmt.Fprintf(w, "  … and %d more (use --json for the full list)\n", len(freshness)+len(summaryRuns)-shown)
-			return
-		}
-		shown++
-		fmt.Fprintf(w, "  Summary pipeline — %s\n", summaryRuleLabel(item))
-		fmt.Fprintf(w, "    %s\n", summaryRunDetail(r, item))
-		fmt.Fprintln(w, "    Open the summary rule run history in Sentinel.")
-	}
-}
-
-func terminalGateExitCode(r *report.Report) int {
-	if r.Scope.Mode == "candidate" {
-		return r.CandidateExitCode()
-	}
-	return r.ExitCode()
-}
-
-func sentinelSignalCount(r *report.Report) int {
-	return len(ruleSourceFreshnessWarnings(r)) + len(summaryRuleRunWarnings(r))
-}
-
 func ruleSourceLabel(item report.RuleSourceFreshness) string {
 	name := item.RuleName
 	if name == "" {
 		name = item.RuleID
 	}
 	return name + " → " + item.Source
-}
-
-func filteredFreshnessDetail(item report.RuleSourceFreshness) string {
-	status := "Freshness: " + strings.ReplaceAll(item.FreshnessStatus, "-", " ")
-	if item.AgeSeconds > 0 && (item.FreshnessStatus == "stale" || item.FreshnessStatus == "empty") {
-		prefix := ""
-		if item.AgeLowerBound {
-			prefix = "at least "
-		}
-		status = "No matching data for " + prefix + humanDuration(item.AgeSeconds)
-	} else if item.FreshnessStatus == "unknown" {
-		status = "Freshness could not be confirmed"
-	}
-	if len(item.Fields) > 0 {
-		status += " · Filter fields: " + strings.Join(item.Fields, ", ")
-	}
-	return status
 }
 
 func summaryRuleLabel(item report.SummaryRuleRun) string {
@@ -1856,21 +1797,28 @@ func color(w io.Writer, code, s string) string {
 	if code == "" || code == "2" {
 		return s
 	}
-	f, ok := w.(*os.File)
-	if !ok || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+	return applyColor(supportsColor(w), code, s)
+}
+
+func applyColor(enabled bool, code, s string) string {
+	if !enabled || code == "" || code == "2" {
 		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+func supportsColor(w io.Writer) bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
 	}
 	// Legacy Windows consoles print ANSI escapes literally. Colorize only
 	// when a capable host identifies itself (Windows Terminal, ConEmu,
 	// ANSICON, or an environment that sets TERM, e.g. git-bash).
 	if runtime.GOOS == "windows" && os.Getenv("WT_SESSION") == "" && os.Getenv("TERM") == "" &&
 		os.Getenv("ANSICON") == "" && os.Getenv("ConEmuANSI") == "" {
-		return s
+		return false
 	}
-	if info, err := f.Stat(); err != nil || info.Mode()&os.ModeCharDevice == 0 {
-		return s
-	}
-	return "\x1b[" + code + "m" + s + "\x1b[0m"
+	return interactiveOutput(w)
 }
 
 func impairedReasonLabels(reasons []string) []string {
@@ -1890,17 +1838,7 @@ func incompatibleSourceDetail(sources []string) string {
 }
 
 func humanDuration(seconds float64) string {
-	d := time.Duration(seconds) * time.Second
-	if d >= 24*time.Hour && d%(24*time.Hour) == 0 {
-		return fmt.Sprintf("%dd", d/(24*time.Hour))
-	}
-	s := d.String()
-	s = strings.TrimSuffix(s, "0s")
-	s = strings.TrimSuffix(s, "0m")
-	if s == "" {
-		return "0s"
-	}
-	return s
+	return report.FormatDuration(seconds)
 }
 
 func runDiff(args []string, stdout, stderr io.Writer) int {
@@ -1908,6 +1846,7 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.Usage = func() { diffUsage(stderr) }
 	jsonOut := fs.Bool("json", false, "write the diff as JSON")
+	verbose := fs.Bool("verbose", false, "expand the terminal comparison")
 	if parsed, code := parseFlags(fs, args); !parsed {
 		return code
 	}
@@ -1948,8 +1887,14 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "deadair: %v\n", err)
 			return report.ExitError
 		}
+	} else if !*verbose && interactiveOutput(stdout) {
+		printTerminalDiff(stdout, d, older, newer, fs.Arg(1))
 	} else {
 		printDiff(stdout, d)
+		printDiffOutstandingChecks(stdout, d)
+		if pending := outstandingSummary(newer, true); pending != "" {
+			printParagraph(stdout, "", "Latest scan · "+pending)
+		}
 	}
 	if d.Regressions() > 0 {
 		return report.ExitFindings
@@ -1966,7 +1911,7 @@ func printDiff(w io.Writer, d *report.DiffResult) {
 }
 
 func printPlainDiff(w io.Writer, d *report.DiffResult) {
-	if len(d.NewFindings)+len(d.RecoveredFindings)+len(d.NewlyGatedFindings)+len(d.NoLongerGated)+len(d.NewSources)+len(d.RemovedSources) == 0 {
+	if !d.HasChanges() {
 		fmt.Fprintln(w, "no changes")
 		return
 	}
@@ -1984,12 +1929,17 @@ func printPlainDiff(w io.Writer, d *report.DiffResult) {
 	}
 	for _, finding := range d.NewFindings {
 		switch finding.Class {
-		case report.FindingVolumeLow, report.FindingSchemaDrift, report.FindingPartialInput, report.FindingProducerStale, report.FindingSummaryPipeline:
+		case report.FindingProducerStale:
+			printParagraph(w, "", "FEED · "+findingSubject(finding)+" · freshness limit exceeded")
+		case report.FindingVolumeLow, report.FindingSchemaDrift, report.FindingPartialInput, report.FindingSummaryPipeline:
 			name := findingSubject(finding)
 			fmt.Fprintf(w, "FINDING  %s — %s (%s)\n", name,
 				report.FindingReasonLabel(finding.Class, finding.Reason), report.FindingClassLabel(finding.Class))
 		}
 	}
+	printUnverifiedRecoveries(w, d.UnverifiedRecoveries)
+	printFieldChanges(w, d.FieldPresenceChanges)
+	printDiffFilteredActivity(w, d)
 	for _, finding := range d.NewlyGatedFindings {
 		name := findingSubject(finding)
 		fmt.Fprintf(w, "NEW GATE %s — %s (%s)\n", name,
@@ -2006,7 +1956,12 @@ func printPlainDiff(w io.Writer, d *report.DiffResult) {
 	}
 	for _, finding := range d.RecoveredFindings {
 		switch finding.Class {
-		case report.FindingVolumeLow, report.FindingSchemaDrift, report.FindingPartialInput, report.FindingProducerStale, report.FindingSummaryPipeline:
+		case report.FindingProducerStale:
+			fmt.Fprintf(w, "recovered feed: %s\n", findingSubject(finding))
+			if proof := feedRecoveryEvidence(d, finding); proof != "" {
+				printParagraph(w, "  ", proof)
+			}
+		case report.FindingVolumeLow, report.FindingSchemaDrift, report.FindingPartialInput, report.FindingSummaryPipeline:
 			name := findingSubject(finding)
 			fmt.Fprintf(w, "recovered finding: %s — %s (%s)\n", name,
 				report.FindingReasonLabel(finding.Class, finding.Reason), report.FindingClassLabel(finding.Class))
@@ -2139,8 +2094,7 @@ func runServeWithContext(ctx context.Context, args []string, stderr io.Writer) i
 		return report.ExitError
 	}
 	if o.policyFile != "" {
-		o.policy, err = report.LoadPolicy(o.policyFile, time.Now().UTC())
-		if err != nil {
+		if _, err := report.LoadPolicy(o.policyFile, time.Now().UTC()); err != nil {
 			printProtectedError(stderr, redactionEnabled, "policy could not be loaded or validated", err)
 			return report.ExitError
 		}

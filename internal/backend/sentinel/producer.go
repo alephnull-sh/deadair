@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,14 +19,22 @@ func ProducerSelector(p backend.ProducerExpectation) (backend.PredicateFreshness
 	if p.Basis != backend.FreshnessEventTime && p.Basis != backend.FreshnessIngestionTime {
 		return backend.PredicateFreshnessSelector{}, fmt.Errorf("producer clock must be event_time or ingestion_time")
 	}
+	if p.FieldPresence != nil {
+		if p.MaxStale < time.Second {
+			return backend.PredicateFreshnessSelector{}, fmt.Errorf("producer field presence requires max_stale of at least 1s")
+		}
+		if !backend.ValidPresenceField(p.FieldPresence.Field) {
+			return backend.PredicateFreshnessSelector{}, fmt.Errorf("producer field presence requires a valid field name")
+		}
+	}
 	ref, ok := kqlTableReference(p.Source)
 	if !ok || len(p.Match) == 0 || len(p.Match) > 3 {
 		return backend.PredicateFreshnessSelector{}, fmt.Errorf("producer requires one local table and identity fields")
 	}
 	fields := make([]string, 0, len(p.Match))
 	for field, value := range p.Match {
-		if field != "DeviceVendor" && field != "DeviceProduct" && field != "DeviceName" {
-			return backend.PredicateFreshnessSelector{}, fmt.Errorf("producer match only supports DeviceVendor, DeviceProduct, and DeviceName")
+		if !backend.SentinelIdentityField(field) {
+			return backend.PredicateFreshnessSelector{}, fmt.Errorf("producer match supports DeviceVendor, DeviceProduct, DeviceName, Computer, CollectorHostName, and _ResourceId only")
 		}
 		if len(value) == 0 || len(value) > 256 || !predicateLiteralTextSafe(value) {
 			return backend.PredicateFreshnessSelector{}, fmt.Errorf("producer identity must be a nonempty printable value of at most 256 bytes")
@@ -37,7 +44,7 @@ func ProducerSelector(p backend.ProducerExpectation) (backend.PredicateFreshness
 	sort.Strings(fields)
 	var terms []string
 	for _, field := range fields {
-		terms = append(terms, field+" == "+strconv.Quote(p.Match[field]))
+		terms = append(terms, field+" == "+quoteKQLString(p.Match[field]))
 	}
 	selector, ok := ExtractPredicateFreshness(ref + " | where " + strings.Join(terms, " and "))
 	if !ok {
@@ -47,24 +54,59 @@ func ProducerSelector(p backend.ProducerExpectation) (backend.PredicateFreshness
 }
 
 func (c *Client) ProducerFreshnessEvidence(ctx context.Context, producers []backend.ProducerExpectation, rules []backend.Rule) ([]backend.ProducerEvidence, error) {
-	requests := make([]backend.RulePredicateFreshnessRequest, 0, len(producers))
-	selectors := make(map[string]backend.PredicateFreshnessSelector)
+	// The collector sorts by request ID. Preserve priority for primary clocks
+	// when the shared Logs budget has already been partly consumed.
+	const primaryPrefix, comparisonPrefix = "primary:", "secondary:"
+	queryCount := len(producers)
 	for _, p := range producers {
+		if p.CompareClocks {
+			queryCount++
+		}
+		if p.FieldPresence != nil {
+			queryCount++
+		}
+	}
+	if queryCount > backend.MaxProducerQueries {
+		return nil, fmt.Errorf("producer expectations reserve more than %d queries", backend.MaxProducerQueries)
+	}
+	requests := make([]backend.RulePredicateFreshnessRequest, 0, queryCount)
+	selectors := make(map[string]backend.PredicateFreshnessSelector, len(producers))
+	presenceRequests := make(map[string]producerPresenceRequest)
+	for _, p := range producers {
+		if _, exists := selectors[p.ID]; exists {
+			return nil, fmt.Errorf("producer expectations contain a duplicate ID")
+		}
 		selector, err := ProducerSelector(p)
 		if err != nil {
 			return nil, err
 		}
 		selectors[p.ID] = selector
-		requests = append(requests, backend.RulePredicateFreshnessRequest{RuleID: p.ID, Source: backend.Source{Name: p.Source}, Basis: p.Basis, Window: p.MaxStale, Selector: selector})
+		request := backend.RulePredicateFreshnessRequest{RuleID: primaryPrefix + p.ID, Source: backend.Source{Name: p.Source}, Basis: p.Basis, Window: p.MaxStale, Selector: selector}
+		requests = append(requests, request)
+		if p.FieldPresence != nil {
+			presenceRequests[p.ID] = producerPresenceRequest{predicate: request, field: p.FieldPresence.Field}
+		}
+		if p.CompareClocks {
+			request.RuleID = comparisonPrefix + p.ID
+			request.Basis = backend.ProducerComparisonBasis(p.Basis)
+			requests = append(requests, request)
+		}
 	}
 	evidence, err := c.RulePredicateFreshnessEvidenceFor(ctx, requests)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]backend.ProducerEvidence, 0, len(evidence))
+	observations := make(map[string]backend.FreshnessEvidence, len(evidence))
 	for _, item := range evidence {
-		result := backend.ProducerEvidence{ID: item.RuleID, Source: item.Source, Freshness: item.Freshness}
-		selector := selectors[item.RuleID]
+		observations[item.RuleID] = item.Freshness
+	}
+	out := make([]backend.ProducerEvidence, 0, len(producers))
+	for _, p := range producers {
+		result := backend.ProducerEvidence{ID: p.ID, Source: p.Source, Freshness: observations[primaryPrefix+p.ID]}
+		if comparison, ok := observations[comparisonPrefix+p.ID]; ok {
+			result.Comparison = &comparison
+		}
+		selector := selectors[p.ID]
 		for _, rule := range rules {
 			if !rule.Enabled || rule.InputStatus == backend.ResolutionUnsupported {
 				continue
@@ -81,6 +123,10 @@ func (c *Client) ProducerFreshnessEvidence(ctx context.Context, producers []back
 		}
 		sort.Strings(result.ConfirmedRules)
 		out = append(out, result)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(presenceRequests) > 0 {
+		c.collectProducerFieldPresence(ctx, presenceRequests, out)
 	}
 	return out, nil
 }

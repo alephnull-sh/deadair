@@ -929,7 +929,7 @@ func TestResolveKQLDependenciesWatchlists(t *testing.T) {
 		},
 		{
 			name:  "escaped literal aliases are decoded",
-			query: `_GetWatchlist('VIP''Users') | union _GetWatchlist("Ops\\Team")`,
+			query: `_GetWatchlist("VIP'Users") | union _GetWatchlist("Ops\\Team")`,
 			want: []Dependency{
 				{Name: "VIP'Users", Kind: KindWatchlist},
 				{Name: "Ops\\Team", Kind: KindWatchlist},
@@ -976,7 +976,7 @@ func TestResolveKQLDependenciesRemoteLiteralBoundaries(t *testing.T) {
 	}{
 		{
 			name:   "escaped scope is retained",
-			query:  `workspace('tenant''s-workspace').SecurityEvent`,
+			query:  `workspace("tenant's-workspace").SecurityEvent`,
 			status: backend.ResolutionRemote,
 			want: []Dependency{{
 				Name: "SecurityEvent", Kind: KindRemoteTable, ScopeKind: "workspace",

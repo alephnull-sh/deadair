@@ -5,6 +5,23 @@ import (
 	"testing"
 )
 
+func TestRuleClockInterpretsNativeTimeSettings(t *testing.T) {
+	for _, tc := range []struct {
+		rule Rule
+		want FreshnessBasis
+	}{
+		{Rule{}, FreshnessEventTime},
+		{Rule{RuleType: "nrt", TimestampOverride: "ingestion_time()"}, FreshnessIngestionTime},
+		{Rule{TimestampOverride: "unrecognized"}, FreshnessUnsupported},
+		{Rule{RuleType: "query", TimestampOverride: "event.ingested"}, FreshnessIngestionFallback},
+		{Rule{RuleType: "query", TimestampOverride: "event.ingested", OverrideClock: FreshnessIngestionTime}, FreshnessIngestionTime},
+	} {
+		if got := tc.rule.Clock(); got != tc.want {
+			t.Errorf("%+v clock = %q, want %q", tc.rule, got, tc.want)
+		}
+	}
+}
+
 func TestValidateRuleIDs(t *testing.T) {
 	tests := []struct {
 		name  string

@@ -3,150 +3,151 @@ layout: default
 cover: true
 title: Detections that run but can't see
 author: Nikhil Satyakrishna
-description: A read-only look at enabled detections that run on schedule, report success, and quietly stop seeing their data, plus what native SIEM health views already cover.
+description: The firewall logs arrived two minutes ago. The events were an hour old. Which clock did the rule use?
 date: 2026-07-16
-updated: 2026-11-25
+updated: 2026-12-24
 hero_image: /assets/coverage-hero.png
 ---
 
-If you have run detections at any scale, you have shipped a rule that quietly stopped working and not
-noticed for weeks. Enabled, running on schedule, zero hits every time, execution health green. The
-whole time, the rule kept reporting success.
+At 11:12 UTC, the newest event in `CommonSecurityLog` was four minutes old.
+It came from Dublin. London's most recent record had arrived
+less than two minutes earlier, but the event itself was an hour old. A scheduled rule
+looked back 30 minutes for traffic denied by the London firewall. By the time that
+record reached Sentinel, it was already outside the window.
 
-The distinction that matters is between a rule that runs and a rule that can see. Rule-execution
-monitoring answers the first question well: did the query fire, how long did it take, did it error, did
-it warn. The second question is messier. Did the rule's sources exist, were they live, did the mapped
-fields still line up, and did events arrive before the lookback window moved on? "Ran successfully, 0
-alerts" can still mean "the search completed over data that could not have matched."
+Dublin's rule grouped denied connections by source and destination IP. All 20 recent
+Dublin events had an empty `SourceIP`. The query could count the denials, but it couldn't
+tell us which machines made the connections.
 
-deadair compares each enabled rule's configured inputs with the concrete indices, data streams, or
-tables visible to its read-only credential. It resolves those inputs with backend-native evidence,
-then checks the sources it finds. The common failures are:
+<figure class="bordered" id="firewall-replay">
+  <video controls playsinline preload="none" poster="{{ '/assets/sentinel-firewalls.png' | relative_url }}?v={{ site.github.build_revision | default: 'local' }}" aria-label="Inspecting two firewall feeds and comparing their recovery in Microsoft Sentinel">
+    <source src="{{ '/assets/sentinel-firewalls.mp4' | relative_url }}" type="video/mp4">
+    <a href="{{ '/assets/sentinel-firewalls.mp4' | relative_url }}">Watch the firewall replay</a>
+  </video>
+  <figcaption>Two saved scans from the same UK South workspace. Watch the event age, arrival age and the three rules still at risk after the repair.</figcaption>
+</figure>
 
-- **No matching source.** Inputs that positively resolve to no aliases, indices, data streams, or
-  Sentinel tables. For example, a rule copied from a NetFlow-enabled tenant still searches
-  `netflow-*`, but the receiving tenant has never onboarded NetFlow.
-- **All matching sources stale or empty.** The sources exist but have stopped sending data or never
-  received any. A dead shipper, a broken connector, a pipeline dropping its output.
-- **Missing fields.** On Elastic, a rule declares a field that the source no longer maps as
-  searchable. An integration changes its ECS mapping, the field goes null, and the condition never
-  matches again.
-- **Ingest-lag blind windows.** For eligible Elastic and Sentinel Scheduled rules, events land too
-  late to fall inside the rule's window even though the source is otherwise healthy.
-- **Incompatible table plans.** A Sentinel analytics rule reads a Basic or Auxiliary table directly,
-  which that rule path cannot use.
+We sent simulated PAN-OS traffic denials to a real Sentinel workspace through the Logs
+Ingestion API. We started with normalized records, downstream of the CEF parser.
+You can [read two sample records](examples/sentinel/events.json) and
+[replay the investigation](examples/README.md#two-firewalls-share-a-table) offline.
 
-A production-shaped no-match failure is a Beats-to-Agent migration. An enabled Windows rule still
-queries `winlogbeat-*`, while current events now land in
-`logs-windows.sysmon_operational-default`. After the old Winlogbeat indices age out, the evidence is:
+The rule schedule matters here. Every five minutes the rule searches the previous 30.
+That gives the next run 25 minutes of overlap. Once fresh London events arrived, the
+feed passed its 15-minute check. The timing warning stayed open. The sample still
+included the delayed batch, with a 95th-percentile delay of just under an hour.
 
-```text
-configured rule pattern    winlogbeat-*
-resolution method          backend resolve-index API
-visible concrete sources   logs-windows.sysmon_operational-default
-sources matching pattern   none
-finding                    no matching source
-impact                     the rule has no source to query
-```
+## When 200 rules share one stream
 
-A no-match finding is not always an incident. During onboarding, a rule pack may expect NetFlow before
-the SOC has chosen to collect it. The report includes the rule, configured patterns, matched sources,
-and source state so the operator can distinguish accepted scope from a regression.
+If one collector stops, how many detections go with it? We gave deadair 500 enabled
+Elastic rules and 40 sources to find out.
 
-This disposable Elastic lab has missing, stale, late, and schema-incompatible inputs. The recording
-starts with a live scan, then inspects one impaired rule and one delayed source from the saved report.
+<figure class="bordered" id="scale-demo">
+  <video controls playsinline preload="none" poster="{{ '/assets/scale-scan.png' | relative_url }}?v={{ site.github.build_revision | default: 'local' }}" aria-label="An Elastic scan groups 235 failures by input, then opens the Sysmon stream behind 200 of them">
+    <source src="{{ '/assets/scale-scan.mp4' | relative_url }}" type="video/mp4">
+    <a href="{{ '/assets/scale-scan.mp4' | relative_url }}">Watch the 500-rule scan</a>
+  </video>
+  <figcaption>deadair ran against simulated Elasticsearch and Kibana APIs. The first screen ranks inputs by the number of rules that lost them. The second shows which rules read the top input.</figcaption>
+</figure>
+
+Of the 235 rules that couldn't fire, 200 needed one Sysmon stream. Its newest event
+was over two hours old. The longest measured delay among the previous 24 events was
+11 seconds. Check delivery from the Windows machines to the collector first.
+
+The other 35 rules need a different investigation. Four point to patterns that match
+nothing. The remaining 31 depend on four other stale or empty sources.
+[Try the same scan](examples/README.md#one-source-behind-200-failures) with deadair v0.10.0 or later.
+
+## Resolving sources and affected rules
+
+Suppose you move Windows logging from Beats to Elastic Agent. Events now land in
+`logs-windows.sysmon_operational-default`. Your rule still looks for `winlogbeat-*`.
+At first the old indices exist but have no fresh events. Once they age out, the
+same rule has no matching source.
+
+In Elastic and OpenSearch, deadair asks the backend to resolve names, aliases and
+patterns. In Sentinel it follows the tables named in KQL and checks the catalog
+and the Logs API. It can follow a saved function, watchlist or remote workspace
+when the inputs are fixed. It leaves runtime choices unassessed.
+
+Two details matter before you open a ticket.
+
+- **What can the scan account see?** A permissions error leaves a gap in the evidence.
+  Some roles can also hide entire indices. Check that a familiar rule resolves to the
+  sources you expect.
+- **Should this source exist?** A rule pack may expect NetFlow on a network where you
+  never collected it. The same finding after a migration could mean you need to
+  change the rule's index pattern.
 
 <figure class="bordered" id="elastic-demo">
   <video controls playsinline preload="none" poster="{{ '/assets/scan-lab.png' | relative_url }}?v={{ site.github.build_revision | default: 'local' }}" aria-label="Investigating missing fields and delayed events in an Elastic lab">
     <source src="{{ '/assets/scan-lab.mp4' | relative_url }}" type="video/mp4">
     <a href="{{ '/assets/scan-lab.gif' | relative_url }}">Watch the Elastic recording</a>
   </video>
-  <figcaption>Live Elastic 9.5.6 scan, followed by a rule investigation and a source investigation from the saved report. Pause at any point to read the output.</figcaption>
+  <figcaption>Earlier live scan on Elastic 9.5.6. One rule lacks a field it expects. A separate source is sending events late.</figcaption>
 </figure>
 
-## Resolving sources and affected rules
-
-Elastic and OpenSearch resolve aliases, data streams, and indices directly. Sentinel has no equivalent
-endpoint, so deadair reads each rule's KQL and checks the concrete tables it can prove through the
-catalog and bounded Logs queries. It follows only functions, watchlists, and remote workspaces whose
-inputs are fixed; it does not guess at runtime-selected sources.
-
-A no-match finding requires positive empty evidence. Finding a name in KQL is not enough, and a
-permission failure is not proof that a table is absent. A stale-or-empty finding includes the degraded
-source names and the evidence used to judge them.
-
-For each degraded source, the report lists the enabled rules that resolve to it. A failed connector
-can then be triaged as a set of affected detections instead of an isolated freshness alert. Prebuilt
-rule packages make this especially visible because many enabled rules may expect integrations the
-tenant does not run.
-
-The report can only see sources available to the monitoring role. If that role cannot see an
-expected source, deadair cannot distinguish hidden from absent. Before acting on no-match findings,
-check that one known-good rule and source pair appears in the report.
-
 <span id="when-a-field-quietly-disappears"></span>
+
 ## When a live source still cannot match
 
-Missing fields are hard to spot because the index can stay live, volume can look normal, and the rule
-can keep reporting success. An integration upgrade may rename a field, change its mapping, or stop
-populating it. If a rule filters on `process.command_line` and an agent update stops mapping that field,
-the condition no longer matches. deadair compares the fields declared by the rule with the current
-`field_caps` response for each resolved source.
+In the [Windows labs](https://github.com/alephnull-sh/deadair/blob/main/docs/examples/README.md),
+we could open a Sysmon document and read the full command line. A search for that field
+found only five of the host's 20 documents. The other 15 commands exceeded the lab's
+`ignore_above: 128` setting. Both Elastic and OpenSearch kept the text in `_source`
+and skipped indexing it.
 
-Elastic's `required_fields` metadata is informational and does not affect rule execution. It is only
-available when a rule populates it, and custom rules may omit it. `field_caps` shows whether a field is
-mapped and searchable, but not whether recent events contain values. Broad patterns also need to be
-checked per index because one backing index may expose the field while another does not. The report
-records the declared dependency and the concrete sources where it is not searchable throughout.
+Raising the limit helped new documents. We had to reindex the old ones to get back
+to 20 searchable command lines. The OpenSearch lab used a seeded detector record.
+[Compare the reports](examples/README.md#the-command-line-was-present-but-unsearchable).
 
-`CommonSecurityLog` exposes another blind spot in Sentinel. Several firewalls can share the table, so
-one vendor can stop sending while another keeps it fresh. A rule filtered to PAN-OS does not care that
-FortiGate wrote a row two minutes ago. In a
-[Sentinel thread about silent firewalls](https://www.reddit.com/r/AzureSentinel/comments/1ergp0a/),
-one practical recommendation was to filter `CommonSecurityLog` by `DeviceVendor` when several
-firewalls share the table.
+That example needs two separate checks. On Elastic, a rule can list `required_fields`.
+Those declarations are optional. deadair asks `field_caps` whether each field is
+searchable on each index the rule reads. To see how often recent documents actually
+have an indexed value, add a field check to the feed policy.
 
-deadair checks that slice when a rule reads one local Analytics table and uses a fixed literal
-filter. A quiet slice is useful context, but it isn't automatically an outage: a rule may be looking
-for a rare attack event.
+### One quiet firewall in a busy table
 
-For a feed that should report regularly, define a producer expectation. Give it the vendor,
-product, or device values found in the table and its normal reporting interval. In the latest lab,
-two synthetic firewalls sent to `CommonSecurityLog`. We stopped the London PAN-OS feed while
-FortiGate kept reporting. The table stayed fresh; the London producer failed its two-minute lab
-threshold. Restoring that feed cleared the producer finding in the next scan.
+A [Sentinel discussion about silent firewalls](https://www.reddit.com/r/AzureSentinel/comments/1ergp0a/)
+suggested checking `DeviceVendor` when several vendors share `CommonSecurityLog`.
+Filtering by vendor helps when PAN-OS goes quiet and FortiGate keeps sending. In the
+London and Dublin example, both firewalls report the same vendor. We needed `DeviceName`.
 
-The producer view lists rules whose parsed filters require that exact feed, separately from other
-table consumers. It doesn't label every detection on `CommonSecurityLog` as broken. The
-[investigation guide](https://github.com/alephnull-sh/deadair/blob/main/docs/investigate.md) shows the
-policy and maintenance settings.
+A rule that's looking for a rare event can legitimately go weeks without a match.
+Set the reporting interval on a feed you expect to hear from regularly. For a supported
+literal filter on one local Analytics table, deadair can show which rules require
+that exact feed. It lists other readers of the table separately.
+The [investigation guide](https://github.com/alephnull-sh/deadair/blob/main/docs/investigate.md)
+shows how to set the interval and allow for maintenance.
 
 <figure class="bordered" id="sentinel-demo">
   <video controls playsinline preload="none" poster="{{ '/assets/sentinel-lab.png' | relative_url }}?v={{ site.github.build_revision | default: 'local' }}" aria-label="A Sentinel firewall feed stops and recovers inside a busy shared table">
     <source src="{{ '/assets/sentinel-lab.mp4' | relative_url }}" type="video/mp4">
     <a href="{{ '/assets/sentinel-lab.gif' | relative_url }}">Watch the Sentinel recording</a>
   </video>
-  <figcaption>Saved scans from a disposable UK South workspace, using synthetic firewall events and a two-minute reporting threshold. Playback controls let you pause on failure or recovery.</figcaption>
+  <figcaption>An earlier Sentinel test used two vendors and a two-minute limit. We stopped the London PAN-OS feed while FortiGate kept sending. The next scan after delivery resumed confirmed recovery.</figcaption>
 </figure>
 
-Sentinel has a second source problem: analytics rules cannot query Basic or Auxiliary tables directly.
-A summary rule can read the lower-cost raw table, write an Analytics table, and give the detection a
-usable source. deadair records that path and the latest `LASummaryLogs` run when one exists. In the
-lab, the summary completed and the raw and summary counts matched for the same 20-minute bin.
+A rule can also read an Analytics table that a summary job fills from a Basic or
+Auxiliary table. In that case, follow the job. deadair reports the latest run it
+can find in [LASummaryLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/lasummarylogs).
+In the lab we compared the raw and summary counts for the same 20-minute bin.
 
 ## Ingest lag
 
-The calculation below uses a fixed schedule and fixed ingest lag. A scheduled rule matches on event
-time but can only see events already ingested when it runs. Batched sources such as cloud audit logs
-and polled APIs can arrive after the rule's window has moved past the event, with no execution error.
+Take a rule that runs every five minutes and searches the last six. An event happens at
+10:04:30 and becomes searchable at 10:07:30. The 10:05 run is too early. The 10:10 run can
+still find it. An event at 10:03:30 with the same delay
+falls between runs.
 
-Let P be the lookback (Elastic's `from`, for example `now-6m`), I the rule interval, and L the source's
-lag. A run catches an event only if it fires after the event is searchable and before the window moves
-past it. That leaves `P − L` minutes for a run on an `I`-minute cadence to land in.
+Let `P` be the lookback, `I` the interval between runs and `L` the delay before an
+event becomes searchable. Once the event arrives, there's a window of `P − L` in which
+a run can catch it. Assume a fixed schedule, constant delay and events spread uniformly
+across the interval.
 
 <div class="keystat" markdown="0">
   <p class="formula">catch rate&nbsp; C(L) = clamp( (P − L) / I, 0, 1 )</p>
-  <p class="note">In this fixed-schedule, fixed-lag model, while lag stays under the margin <strong>L ≤ P − I</strong>, every event is still caught. Past it, coverage falls in a straight line to zero at L = P.</p>
+  <p class="note">In this model every event is visible to at least one run when <strong>L ≤ P − I</strong>. Beyond that margin, coverage falls linearly to zero at L = P.</p>
 </div>
 
 <details class="aside">
@@ -157,69 +158,62 @@ past it. That leaves `P − L` minutes for a run on an `I`-minute cadence to lan
 <figure>
   <img class="theme-art-light" src="{{ '/assets/lag-curve-light.svg' | relative_url }}?v={{ site.github.build_revision | default: 'local' }}" alt="Catch rate versus ingest lag: flat at 100% up to the reliable margin, then a straight linear decline to zero at the lookback, then flat at zero">
   <img class="theme-art-dark" src="{{ '/assets/lag-curve.svg' | relative_url }}?v={{ site.github.build_revision | default: 'local' }}" alt="Catch rate versus ingest lag: flat at 100% up to the reliable margin, then a straight linear decline to zero at the lookback, then flat at zero">
-  <figcaption>Fraction of events a rule catches as source ingest lag grows, for a rule with a 6-minute lookback running every 5 minutes. The line is the formula, the open points are the simulation, and the shaded area is coverage lost with no error and no alert.</figcaption>
+  <figcaption>A six-minute lookback on a five-minute schedule leaves one minute of overlap. The line shows the model. The open points show the simulation.</figcaption>
 </figure>
 
-A [small simulation](https://github.com/alephnull-sh/deadair/blob/main/docs/assets/lagsim.py) matches
-the model to within rounding, shown by the open points on the chart. A rule with `from: now-6m` running
-every 5 minutes has a one-minute margin. With 3 minutes of fixed lag, it catches around **60% of its
-events** in this model. Real schedulers add jitter, retries, manual runs, deduplication, timestamp
-fallback, and rule-type differences.
+With three minutes of delay, the rule sees about **60% of events** in this
+[simulation](https://github.com/alephnull-sh/deadair/blob/main/docs/assets/lagsim.py).
+A p95 delay from a live source can't tell you how many events a rule missed. For that,
+you need the actual event timestamps, arrival times and runs.
 
-On Elastic, deadair reads the timestamp field, `from`, interval, and paired `@timestamp` and
-`event.ingested` samples. On Sentinel Scheduled rules, `queryPeriod` and `queryFrequency` provide the
-same window and cadence, while `TimeGenerated` and `ingestion_time()` provide the paired sample.
-Sentinel NRT rules use ingestion-time freshness instead of this Scheduled-rule calculation. If both
-rule types read one table, deadair keeps both clocks and applies the appropriate one to each rule.
+On Elastic, deadair checks the rule's timestamp field, `from` and interval against
+paired `@timestamp` and `event.ingested` values. On Sentinel Scheduled rules it uses
+`queryPeriod` and `queryFrequency` with `TimeGenerated` and `ingestion_time()`.
+Sentinel NRT rules use the arrival clock. The same table can serve both kinds of rule.
 
 ## The check I got wrong
 
-I originally added a check that compared a rule's lookback with index retention. A rule looked back 90
-days while ILM kept 30, so the check reported two thirds of the window as empty.
+I originally compared a rule's lookback with index retention. If a rule looked back
+90 days and ILM kept 30, the check reported two thirds of the window as empty.
 
-That was wrong for normally scheduled rules. They catch events as they arrive and do not need data
-from days 31 through 90. Retention only loses an event when the data is deleted before the next run
-reads it (`retention < interval`). The check fired on nearly every rule without finding a real coverage
-problem, so I removed it.
+It fired on nearly every rule. For a scheduled rule looking for new events, the
+question was whether the data survived long enough for the next run to read it.
+An event caught last month didn't have to be there today. I removed the check.
 
-Retention does matter for rule types whose operation depends on historical data. Elastic New Terms
-rules, for example, use `history_window_start` to define their baseline. That needs a rule-type-specific
-check, not a general lookback-versus-retention comparison.
+Some rules really do need the history. Elastic New Terms rules use `history_window_start`
+to establish a baseline. A useful retention check would need to understand that rule type.
 
 <span id="existing-elastic-coverage"></span>
+
 ## What native health already covers
 
-Elastic already has several related health views. [SIEM Readiness](https://www.elastic.co/docs/solutions/security/get-started/siem-readiness)
-tracks coverage, quality, continuity, and retention. Its data rule coverage view calls out enabled
-rules that are missing required integrations, and its data coverage view calls out missing log
-categories. [Data Quality](https://www.elastic.co/docs/solutions/security/dashboards/data-quality-dashboard)
-checks ECS mapping problems per index. [Rule monitoring](https://www.elastic.co/docs/solutions/security/detect-and-alert/monitor-rule-executions)
-tracks success, failure, warnings, gaps, durations, and missing index-pattern warnings. A successful
-execution means the search completed, not that it produced an alert. The
-[common rule settings](https://www.elastic.co/docs/solutions/security/detect-and-alert/common-rule-settings)
-document timestamp override and additional look-back for ingestion delay.
+Elastic's [SIEM Readiness](https://www.elastic.co/docs/solutions/security/get-started/siem-readiness)
+shows missing integrations and log categories.
+[Data Quality](https://www.elastic.co/docs/solutions/security/dashboards/data-quality-dashboard)
+checks ECS mappings. [Rule monitoring](https://www.elastic.co/docs/solutions/security/detect-and-alert/monitor-rule-executions)
+shows execution problems and gaps. If lag is the issue, check the rule's
+[timestamp override and extra lookback](https://www.elastic.co/docs/solutions/security/detect-and-alert/common-rule-settings).
+
+In OpenSearch, the [detector configuration](https://docs.opensearch.org/latest/security-analytics/sec-analytics-config/detectors-config/)
+ties a data source to a log type, field mappings and a schedule. deadair reports the
+detectors that read each index. It doesn't infer a list of required fields for every
+rule inside a detector.
 
 Sentinel's [`SentinelHealth`](https://learn.microsoft.com/en-us/azure/sentinel/monitor-analytics-rule-integrity)
-records Scheduled and NRT rule runs, including failures and alerts generated. `LASummaryLogs` records
-summary-rule runs. Neither says whether the exact table or filtered slice needed by a detection is
-current.
-
-Cross-subscription rules have another failure mode: the scanner can still read a remote workspace
-after the rule creator loses access. For an installed Scheduled or NRT rule, deadair records a
-matching recent `SentinelHealth` success when one exists. That check has fixture coverage; the live
-lab covered two workspaces in one subscription.
-
-For each enabled rule, deadair resolves the concrete sources, records their state and declared-field
-availability, and compares source lag with rule timing. It also lists sources that no enabled rule
-reads.
+records Scheduled and NRT rule runs. One useful distinction is who ran the query.
+A scanner may still have access to a remote workspace after the rule creator loses it.
+For installed rules, deadair looks for a recent successful run where it can.
+The live test covered two workspaces in one subscription. We tested the execution
+evidence separately with fixtures.
 
 ## Implementation and limits
 
-deadair uses read-only credentials. It reads metadata and bounded timestamp samples rather than full
-events. In the Sentinel lab, that credential could list rules and tables but could not delete them or
-retrieve shared keys.
+deadair reads rule definitions, metadata, counts and bounded timestamp samples.
+In the Sentinel lab, the scan account could list rules and tables. It couldn't delete
+them or retrieve shared keys.
 
-Setup and test boundaries are in the [usage](usage.md) and [validation](validation.md) guides. deadair
-checks whether a rule can see the data it expects. It does not assess the rule logic.
+A scan can tell you that the logs a rule needs are available. You still need a separate
+test to show that the rule matches and that an alert reaches the right person.
 
-<p style="margin-top:2rem"><a href="https://github.com/alephnull-sh/deadair">deadair on GitHub →</a></p>
+[Run your first scan](usage.md) · [See what we tested](validation.md) ·
+[Get deadair on GitHub](https://github.com/alephnull-sh/deadair)

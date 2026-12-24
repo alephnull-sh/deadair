@@ -219,6 +219,143 @@ func TestPolicyRejectsMalformedInput(t *testing.T) {
 	}
 }
 
+func TestPolicyLoadsAzureMonitorProducerIdentity(t *testing.T) {
+	p := writePolicy(t, `{
+  "version": 1,
+  "gate_classes": ["producer-stale"],
+  "producers": [{
+    "id": "linux-syslog",
+    "source": "Syslog",
+    "match": {
+      "Computer": "Linux-01",
+      "CollectorHostName": "Relay-01",
+      "_ResourceId": "/subscriptions/example/resourceGroups/Ops/providers/Microsoft.Compute/virtualMachines/Linux-01"
+    },
+    "max_stale": "15m",
+    "compare_clocks": true
+  }]
+}`, time.Now().UTC())
+	got := p.ProducerExpectations()
+	if len(got) != 1 || got[0].Basis != backend.FreshnessIngestionTime || got[0].MaxStale != 15*time.Minute || !got[0].CompareClocks || got[0].FieldPresence != nil {
+		t.Fatalf("producer expectations = %+v", got)
+	}
+	for field, value := range map[string]string{
+		"Computer":          "Linux-01",
+		"CollectorHostName": "Relay-01",
+		"_ResourceId":       "/subscriptions/example/resourceGroups/Ops/providers/Microsoft.Compute/virtualMachines/Linux-01",
+	} {
+		if got[0].Match[field] != value {
+			t.Errorf("match[%q] = %q, want %q", field, got[0].Match[field], value)
+		}
+	}
+}
+
+func TestPolicyLoadsSearchProducerFieldPresence(t *testing.T) {
+	for _, key := range []string{"host.name", "agent.id", "event.dataset", "data_stream.dataset", "observer.name", "service.name"} {
+		t.Run(key, func(t *testing.T) {
+			p := writePolicy(t, fmt.Sprintf(`{
+  "version": 1,
+  "gate_classes": ["producer-stale"],
+  "producers": [{
+    "id": "edge-proxy",
+    "source": "logs-proxy",
+    "match": {%q: "edge-01"},
+    "max_stale": "30m",
+    "field_presence": {"field": "request.method", "min_events": 1000000, "min_percent": 100}
+  }]
+}`, key), time.Now().UTC())
+			got := p.ProducerExpectations()[0]
+			if got.Basis != backend.FreshnessEventTime || got.Match[key] != "edge-01" || got.MaxStale != 30*time.Minute ||
+				got.FieldPresence == nil || *got.FieldPresence != (backend.FieldExpectation{Field: "request.method", MinEvents: 1_000_000, MinPercent: 100}) {
+				t.Fatalf("producer expectation = %+v, field presence = %+v", got, got.FieldPresence)
+			}
+		})
+	}
+}
+
+func TestPolicyRejectsUnsupportedProducerIdentity(t *testing.T) {
+	for _, match := range []string{`"Computer":"a","host.name":"b"`, `"host.id":"a"`} {
+		path := filepath.Join(t.TempDir(), "policy.json")
+		body := fmt.Sprintf(`{"version":1,"gate_classes":["producer-stale"],"producers":[{"id":"feed","source":"logs","match":{%s},"max_stale":"15m"}]}`, match)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadPolicy(path, time.Now().UTC()); err == nil || !strings.Contains(err.Error(), ".match") {
+			t.Errorf("LoadPolicy with match {%s} = %v, want identity error", match, err)
+		}
+	}
+}
+
+func TestPolicyRequiresExplicitFieldPresenceThresholds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "null", body: `null`},
+		{name: "list", body: `[]`},
+		{name: "empty", body: `{}`},
+		{name: "missing field", body: `{"min_events":1,"min_percent":1}`},
+		{name: "expression", body: `{"field":"ProcessName | count","min_events":1,"min_percent":1}`},
+		{name: "malformed path", body: `{"field":"process..name","min_events":1,"min_percent":1}`},
+		{name: "missing minimum count", body: `{"field":"ProcessName","min_percent":1}`},
+		{name: "missing minimum percent", body: `{"field":"ProcessName","min_events":1}`},
+		{name: "null minimum count", body: `{"field":"ProcessName","min_events":null,"min_percent":1}`},
+		{name: "fractional minimum count", body: `{"field":"ProcessName","min_events":1.5,"min_percent":1}`},
+		{name: "fractional minimum percent", body: `{"field":"ProcessName","min_events":1,"min_percent":1.5}`},
+		{name: "zero minimum count", body: `{"field":"ProcessName","min_events":0,"min_percent":1}`},
+		{name: "zero minimum percent", body: `{"field":"ProcessName","min_events":1,"min_percent":0}`},
+		{name: "excess minimum count", body: `{"field":"ProcessName","min_events":1000001,"min_percent":1}`},
+		{name: "excess minimum percent", body: `{"field":"ProcessName","min_events":1,"min_percent":101}`},
+		{name: "extra key", body: `{"field":"ProcessName","min_events":1,"min_percent":1,"query":"where true"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "policy.json")
+			body := fmt.Sprintf(`{"version":1,"gate_classes":["producer-stale"],"producers":[{"id":"feed","source":"Syslog","match":{"Computer":"a"},"max_stale":"15m","field_presence":%s}]}`, tc.body)
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadPolicy(path, time.Now().UTC()); err == nil {
+				t.Fatal("invalid field_presence was accepted")
+			}
+		})
+	}
+}
+
+func TestProducerPolicyReservesClockQueryBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		producers  int
+		comparison int
+		presence   int
+		wantError  bool
+	}{
+		{name: "twenty primary clocks", producers: 20},
+		{name: "twenty-one primary clocks", producers: 21, wantError: true},
+		{name: "twenty mixed clocks", producers: 19, comparison: 1},
+		{name: "ten producers comparing clocks", producers: 10, comparison: 10},
+		{name: "twenty-one mixed clocks", producers: 19, comparison: 2, wantError: true},
+		{name: "twenty mixed measurements", producers: 10, comparison: 4, presence: 6},
+		{name: "twenty-one mixed measurements", producers: 10, comparison: 4, presence: 7, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Policy{Version: 1, GateClasses: []string{FindingProducerStale}}
+			for i := 0; i < tc.producers; i++ {
+				item := ProducerPolicy{
+					ID: fmt.Sprintf("producer-%d", i), Source: "Syslog", Match: map[string]string{"Computer": "Linux-01"},
+					MaxStale: "15m", CompareClocks: i < tc.comparison,
+				}
+				if i < tc.presence {
+					item.FieldPresence = &backend.FieldExpectation{Field: "ProcessName", MinEvents: 1, MinPercent: 1}
+				}
+				p.Producers = append(p.Producers, item)
+			}
+			if err := p.validate(time.Now().UTC()); (err != nil) != tc.wantError {
+				t.Fatalf("validate() = %v, want error %t", err, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestPolicySourceAnnotationsWithoutMaxStale(t *testing.T) {
 	now := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
 	p := writePolicy(t, `{

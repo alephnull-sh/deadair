@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "gate_classes": [
+    "producer-stale"
+  ],
+  "producers": [
+    {
+      "id": "london-edge",
+      "match": {
+        "DeviceName": "fw-lon-01"
+      },
+      "source": "CommonSecurityLog",
+      "max_stale": "15m",
+      "basis": "event_time",
+      "compare_clocks": true,
+      "owner": "Network operations"
+    },
+    {
+      "id": "dublin-edge",
+      "match": {
+        "DeviceName": "fw-dub-01"
+      },
+      "field_presence": {
+        "field": "SourceIP",
+        "min_events": 10,
+        "min_percent": 80
+      },
+      "source": "CommonSecurityLog",
+      "max_stale": "15m",
+      "basis": "event_time",
+      "compare_clocks": true,
+      "owner": "Network operations"
+    }
+  ]
+}

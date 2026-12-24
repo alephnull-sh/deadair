@@ -1523,33 +1523,49 @@ func freshnessMethod(basis backend.FreshnessBasis) string {
 }
 
 func freshnessFromTable(table logsTable, evidence backend.FreshnessEvidence) backend.FreshnessEvidence {
+	evidence.Status = backend.EvidenceIncomplete
+	evidence.LastEvent = time.Time{}
+	// An ungrouped summarize returns one row, including when max has no value.
+	if len(table.Rows) != 1 || len(table.Rows[0]) != len(table.Columns) {
+		evidence.Detail = "bounded freshness result did not contain one complete row"
+		return evidence
+	}
 	columnIndex := -1
+	seen := make(map[string]bool, len(table.Columns))
 	for i, column := range table.Columns {
+		if column.Name == "" || column.Type == "" || seen[column.Name] {
+			evidence.Detail = "bounded freshness result contained missing or duplicate column metadata"
+			return evidence
+		}
+		seen[column.Name] = true
 		if column.Name == "LastEvent" {
+			if column.Type != "datetime" {
+				evidence.Detail = "bounded freshness result did not expose LastEvent as datetime"
+				return evidence
+			}
 			columnIndex = i
-			break
 		}
 	}
 	if columnIndex < 0 {
 		evidence.Detail = "bounded freshness result omitted LastEvent"
 		return evidence
 	}
-	evidence.Status = backend.EvidenceAssessed
-	evidence.Detail = "no events were found in the bounded freshness window"
-	if len(table.Rows) == 0 || columnIndex >= len(table.Rows[0]) || bytes.Equal(bytes.TrimSpace(table.Rows[0][columnIndex]), []byte("null")) {
+	value := table.Rows[0][columnIndex]
+	if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+		evidence.Status = backend.EvidenceAssessed
+		evidence.Detail = "no events were found in the bounded freshness window"
 		return evidence
 	}
-	lastEvent, ok := parseLogTime(table.Rows[0][columnIndex])
-	if !ok {
-		evidence.Status = backend.EvidenceIncomplete
+	lastEvent, ok := parseLogTime(value)
+	if !ok || lastEvent.IsZero() {
 		evidence.Detail = "bounded freshness result contained an invalid LastEvent"
 		return evidence
 	}
 	if !evidence.ObservedAt.IsZero() && lastEvent.After(evidence.ObservedAt.Add(backend.FreshnessClockSkew)) {
-		evidence.Status = backend.EvidenceIncomplete
 		evidence.Detail = "bounded freshness result exceeded the clock-skew limit"
 		return evidence
 	}
+	evidence.Status = backend.EvidenceAssessed
 	evidence.LastEvent = lastEvent
 	evidence.Detail = ""
 	return evidence
@@ -2873,10 +2889,6 @@ type logsEvidenceError struct {
 }
 
 func (e *logsEvidenceError) Error() string { return e.detail }
-
-func validateLogsEvidence(response logsQueryResponse, expectedTable string) error {
-	return validateLogsEvidenceForSource(response, sentinelSourceTarget{table: expectedTable})
-}
 
 func validateLogsEvidenceForSource(response logsQueryResponse, expected sentinelSourceTarget) error {
 	expectedTable := expected.table

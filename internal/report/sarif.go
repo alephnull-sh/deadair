@@ -3,6 +3,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,14 +17,15 @@ const SARIFSchemaURI = "https://json.schemastore.org/sarif-2.1.0.json"
 // SARIFVersion is the SARIF specification version emitted by deadair.
 const SARIFVersion = "2.1.0"
 
+const defaultSARIFURI = "deadair-report.json"
+
 // SARIFOptions configures optional location mapping when rendering SARIF.
 type SARIFOptions struct {
-	// RuleLocations maps logical RuleID (or ID) to a workspace-relative
-	// candidate rule path. Ignored automatically when Report.Redacted is true.
+	// RuleLocations maps logical rule IDs to workspace-relative candidate file
+	// paths. Ignored automatically when Report.Redacted is true.
 	RuleLocations map[string]string
-	// DefaultURI is used for physicalLocation.artifactLocation.uri when a
-	// finding does not map to a specific candidate rule file (GitHub Code
-	// Scanning requires at least one physicalLocation per result).
+	// DefaultURI is a workspace-relative file path used when a finding has no
+	// candidate file location. GitHub Code Scanning requires a physical location.
 	DefaultURI string
 }
 
@@ -160,11 +162,10 @@ func (f *FleetReport) WriteSARIFWithOptions(path string, opts SARIFOptions) erro
 }
 
 func buildSARIFLog(instances []*Report, version string, opts SARIFOptions) sarifLog {
-	defaultURI := strings.TrimSpace(opts.DefaultURI)
+	defaultURI := normalizeSARIFURI(strings.TrimSpace(opts.DefaultURI))
 	if defaultURI == "" {
-		defaultURI = "deadair-report.json"
+		defaultURI = defaultSARIFURI
 	}
-	defaultURI = normalizeSARIFURI(defaultURI)
 
 	descriptorsByID := make(map[string]sarifReportingDescriptor)
 	results := make([]sarifResult, 0)
@@ -268,9 +269,9 @@ func buildSARIFResult(r *Report, f Finding, sarifRule, defaultURI string, includ
 	level := sarifFindingLevel(f, acceptedActive)
 
 	uri := defaultURI
-	if !r.Redacted && len(opts.RuleLocations) > 0 && f.RuleID != "" {
-		if candidatePath, ok := opts.RuleLocations[f.RuleID]; ok && strings.TrimSpace(candidatePath) != "" {
-			uri = normalizeSARIFURI(candidatePath)
+	if !r.Redacted && f.RuleID != "" {
+		if candidateURI := normalizeSARIFURI(opts.RuleLocations[f.RuleID]); candidateURI != "" {
+			uri = candidateURI
 		}
 	}
 
@@ -395,15 +396,19 @@ func sarifFindingMessage(r *Report, f Finding, includeInstance bool) string {
 }
 
 func normalizeSARIFURI(p string) string {
+	if !filepath.IsLocal(p) || strings.HasPrefix(p, "\\") || strings.Contains(p, "://") ||
+		(len(p) >= 3 && p[1] == ':' && (p[2] == '/' || p[2] == '\\')) {
+		return ""
+	}
 	cleaned := filepath.ToSlash(filepath.Clean(p))
-	cleaned = strings.TrimPrefix(cleaned, "./")
-	// Prevent absolute or parent-traversal paths in SARIF artifact URIs.
-	for strings.HasPrefix(cleaned, "../") {
-		cleaned = strings.TrimPrefix(cleaned, "../")
+	if cleaned == "." {
+		return ""
 	}
-	cleaned = strings.TrimPrefix(cleaned, "/")
-	if cleaned == "" || cleaned == "." {
-		return "deadair-report.json"
+
+	// Encode URI path segments separately to preserve directory separators.
+	segments := strings.Split(cleaned, "/")
+	for i, segment := range segments {
+		segments[i] = strings.ReplaceAll(url.QueryEscape(segment), "+", "%20")
 	}
-	return cleaned
+	return strings.Join(segments, "/")
 }

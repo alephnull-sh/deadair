@@ -222,7 +222,13 @@ func consumeKQLQuoted(query string, start int) (int, string, bool, error) {
 		switch query[i] {
 		case quote:
 			if i+1 < len(query) && query[i+1] == quote {
-				value.WriteByte(quote)
+				// Adjacent ordinary literals concatenate. Only the verbatim
+				// form uses doubled quotes for a literal quote.
+				if start > 0 && query[start-1] == '@' {
+					value.WriteByte(quote)
+				} else {
+					escaped = true
+				}
 				i++
 				continue
 			}
@@ -904,7 +910,10 @@ func isCanonicalTimespan(value string) bool {
 }
 
 func quoteKQLString(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	if strings.Contains(value, "'") {
+		return quoteKQLJSONString(value)
+	}
+	return "'" + strings.ReplaceAll(value, `\`, `\\`) + "'"
 }
 
 func quoteKQLJSONString(value string) string {

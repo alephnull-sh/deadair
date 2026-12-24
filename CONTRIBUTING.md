@@ -1,26 +1,31 @@
 # Contributing
 
-Please open an issue to report a bug, suggest a change, or share a small reproduction. Include the
-deadair version, backend version, what you expected, and what happened. Remove credentials and
-customer data before posting.
+Open an issue to report a bug, share an unexpected scan result, or suggest a change. For bugs
+and scan results, include the deadair version, backend version, command, exit code, expected and
+actual results, and a small reproduction. Remove credentials and customer data before posting.
 
-Maintainers write and merge code changes. We don't accept external pull requests; use an issue to
-discuss the problem or proposed approach instead.
+Pull requests are for maintainers. Use an issue to discuss the problem or proposed approach.
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## Local validation
 
-Use the Go version declared in `go.mod`, then run:
+Use the Go version in `go.mod`. Run the local checks from the repository root.
 
 ```sh
 make validate
 ```
 
-This runs the same fork-safe checks as pull-request CI: formatting, vet, unit tests, the race
-detector, a static build, and a `go mod tidy` comparison. It needs no SIEM credentials and does not
-start Docker. The tidy check uses a temporary module file, so it does not rewrite tracked files.
-CI also runs `make vuln`; run it locally after dependency or toolchain changes.
+Pull-request CI runs `make validate` for formatting, vet, unit tests, documentation links, the race
+detector, a static build, and a `go mod tidy` comparison. It needs no SIEM credentials or Docker.
+The tidy check uses temporary module files for the comparison.
+
+If terminal output changes, run `make verify-examples` on Unix with Python 3.8 or later.
+CI compares the saved terminal recordings with the build. [Regenerate the examples](docs/examples/README.md#record-the-examples)
+and review the screenshots before committing a change to the recordings.
+
+CI also checks the GitHub Action wrapper and curated release notes. Run `make vuln` locally
+after dependency or toolchain changes.
 
 Keep tests close to the behavior they cover. Table-driven tests work well for parsers and
 normalization. Run the relevant package while working, then run `make validate` before opening the
@@ -29,7 +34,7 @@ Windows.
 
 ## Optional live integration tests
 
-Docker integration tests use throwaway Elastic and OpenSearch stacks:
+Docker integration tests use throwaway Elastic and OpenSearch stacks. Run each backend separately or test both together.
 
 ```sh
 make elastic-integration
@@ -43,8 +48,8 @@ versions, overrides, setup and cleanup commands, and fixture behavior. Name new 
 Pull-request CI never starts these services or receives repository secrets.
 
 Sentinel tests use the `TestSentinel*` prefix and run separately against a disposable Azure lab.
-They are not part of `make integration`; the integration guide documents their setup, permissions,
-and cleanup.
+The integration guide covers their setup, permissions and cleanup. Run these tests separately
+from `make integration`.
 
 ## The read-only invariant
 
@@ -61,12 +66,12 @@ credential and show that representative writes with that credential are rejected
 
 Use synthetic fixture names and generated events. Never commit real credentials, customer exports,
 tenant names, rule names, index patterns, report files, or state files. Test redaction whenever a
-new report field can contain operator-controlled or tenant-identifying text. Public issues and pull
-requests should include only `--redact` output and the smallest synthetic reproduction needed.
+new report field can contain operator-controlled or tenant-identifying text. Share the smallest
+synthetic reproduction or excerpt from `--redact` output. Review the excerpt and command for
+sensitive details before posting.
 
-Report format changes need compatibility tests and documentation. Preserve explicit outcomes for
-unsupported or unavailable backend inputs; do not silently turn missing evidence into a healthy
-finding.
+Report format changes need compatibility tests and documentation. Report unsupported or
+unavailable backend inputs explicitly so missing evidence stays visible.
 
 ## Backend changes
 

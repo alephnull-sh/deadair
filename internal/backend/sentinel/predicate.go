@@ -19,14 +19,18 @@ const (
 	maxPredicateQueries       = 20
 )
 
-var predicateFreshnessFields = map[string]struct{}{
-	"DeviceProduct":      {},
-	"DeviceVendor":       {},
-	"DeviceName":         {},
-	"DeviceAction":       {},
-	"DeviceEventClassID": {},
-	"EventID":            {},
-	"OperationName":      {},
+// A true value marks a field supported only for producer identity proof.
+var predicateFreshnessFields = map[string]bool{
+	"CollectorHostName":  true,
+	"Computer":           true,
+	"DeviceProduct":      false,
+	"DeviceVendor":       false,
+	"DeviceName":         false,
+	"DeviceAction":       false,
+	"DeviceEventClassID": false,
+	"EventID":            false,
+	"OperationName":      false,
+	"_ResourceId":        true,
 }
 
 var _ backend.RulePredicateFreshnessProvider = (*Client)(nil)
@@ -117,7 +121,7 @@ func ExtractPredicateFreshness(query string) (backend.PredicateFreshnessSelector
 		fields = append(fields, field)
 	}
 	sort.Strings(fields)
-	return backend.PredicateFreshnessSelector{Source: source, Expression: expression, Fields: fields}, true
+	return backend.PredicateFreshnessSelector{Source: source, Expression: expression, Fields: fields, ProducerOnly: parser.producerOnly}, true
 }
 
 func predicatePipelineCanSelectSource(token kqlToken) bool {
@@ -133,9 +137,10 @@ func predicatePipelineCanSelectSource(token kqlToken) bool {
 }
 
 type predicateParser struct {
-	conjuncts int
-	values    int
-	fields    map[string]struct{}
+	conjuncts    int
+	values       int
+	fields       map[string]struct{}
+	producerOnly bool
 }
 
 func (p *predicateParser) parseConjunction(tokens []kqlToken) ([]string, bool) {
@@ -171,10 +176,12 @@ func (p *predicateParser) parseTerm(tokens []kqlToken) ([]string, bool) {
 		return nil, false
 	}
 	field := tokens[0].text
-	if _, ok := predicateFreshnessFields[field]; !ok {
+	producerOnly, ok := predicateFreshnessFields[field]
+	if !ok {
 		return nil, false
 	}
 	p.fields[field] = struct{}{}
+	p.producerOnly = p.producerOnly || producerOnly
 
 	if len(tokens) >= 3 && tokens[1].text == "=" && tokens[2].text == "=" {
 		value, ok := canonicalPredicateLiteral(tokens[3:])

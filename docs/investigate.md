@@ -1,102 +1,197 @@
 # Investigate a telemetry gap
 
-Start with the source when several detections report the same problem. Save a scan so you can
-inspect the evidence without sending another query to the SIEM:
+Start with a saved JSON scan. `inspect` reads it locally, so you can investigate from the
+same evidence as the person who ran the scan. Run the walkthrough commands from the repository
+root with [deadair v0.10.0 or later](https://github.com/alephnull-sh/deadair#replay-the-500-rule-scan). [Sample reports](examples/README.md)
+
+## Start with the input that affects the most rules
+
+The Elastic fixture scanned 500 enabled rules across 40 sources. It found 235 rules that
+can't fire. Five stale or empty sources account for 231 of those rules. Two selectors with
+no matches account for the other four. Start with the stale Sysmon stream. It accounts for
+200 of the failures. [Offline example](examples/README.md#one-source-behind-200-failures)
 
 ```sh
-deadair scan --json-out report.json --html-out report.html
-deadair inspect --source logs-system.auth-default report.json
+deadair inspect docs/examples/scale/scan.json
+deadair inspect --source logs-windows.sysmon_operational-use1 docs/examples/scale/scan.json
 ```
 
-Run `deadair inspect report.json` without a selector to browse all saved sources and expected feeds.
-Use `--source`, `--producer`, or `--rule` to focus on one:
+The source view shows the age of the newest event and how many rules that read the source
+can't fire. Here, the newest event was more than two hours old at scan time.
+The measured p95 ingest delay was 11 seconds. Check delivery from the Windows senders through
+the collector and into Elastic. Compare the latest event with the expected cadence and check
+for delivery errors before changing 200 rules.
+
+![The stale Sysmon source has 200 rules that cannot fire. The terminal shows four examples and an expansion command.](assets/scale-source.png)
+
+To get every reader for the incident or check the inputs of one rule, expand the view or
+select the rule by name.
 
 ```sh
-deadair inspect --rule "PowerShell from legacy endpoints" report.json
+deadair inspect -v --source logs-windows.sysmon_operational-use1 docs/examples/scale/scan.json
+deadair inspect --rule "Encoded PowerShell launch | Developer Services | Ashburn" docs/examples/scale/scan.json
 ```
 
-The source view lists its enabled consumers in severity order, the freshness observation, and a
-first check based on the evidence. The rule view shows why a rule is healthy, impaired, or unable to
-fire, along with its resolved inputs, missing fields, dependencies, and lag. The HTML report shows
-the same source breakdown. A source that has stopped reporting points you toward the sender and
-collector; a missing field points you toward the mapping and ingestion transform.
-
-Add `--links` to include native SIEM and runbook URLs in the terminal. They're always clickable in
-the HTML report when available. `inspect` reads the saved scan; it doesn't refresh the observations.
-
-A consumer is a rule that reads the source. That relationship alone doesn't say the rule is
-broken. A rule may still have another usable input, and a busy shared table may contain several
-unrelated feeds. Read the rule verdict alongside the source observation.
+For a live incident, save a new scan after delivery resumes and compare it with the original.
+Check the remaining stale sources and unmatched selectors, then review the
+29 rules at risk from late events or missing fields. The coverage line also flags two
+rules with missing selectors in inputs that still resolve and one unassessed rule.
+[Follow the failure through recovery](#follow-the-failure-through-recovery).
 
 ## Watch one firewall inside a shared Sentinel table
 
-Suppose `CommonSecurityLog` receives events from two firewalls. One stops reporting, but the other
-keeps the table fresh. A table-wide age check won't catch that outage.
+```sh
+deadair inspect docs/examples/sentinel/before.json
+deadair inspect --producer london-edge docs/examples/sentinel/before.json
+```
 
-Add an explicit feed expectation to your existing policy. This example expects traffic from the
-London edge firewall at least once every 15 minutes:
+London missed its 15-minute event age limit. At scan time, its newest event was an hour old
+and its newest arrival was under two minutes old. The newest event in `CommonSecurityLog` was
+four minutes old. Check the collector queue, replay history and device clock.
+
+Dublin has a field warning. All 20 recent events lacked a source IP. Compare the input
+records with the ingestion transform to see where the values went missing. In the lab, the
+field was blank when the events reached Azure. [Records sent to the workspace](examples/sentinel/events.json)
+
+### Which rule depends on London?
+
+```sh
+deadair inspect --rule "Outbound denies by source IP in London" docs/examples/sentinel/before.json
+deadair inspect --source CommonSecurityLog docs/examples/sentinel/before.json
+```
+
+The London rule starts with this filter.
+
+```kusto
+CommonSecurityLog
+| where DeviceName == "fw-lon-01" and DeviceAction == "deny"
+```
+
+This filter requires records from `fw-lon-01`. Two other rules read the table. One filters on
+Dublin and one checks blocked connections across devices. Check their filters before deciding
+what London's outage means for either rule.
+
+An hour without a matching deny can be normal. Set the feed's freshness limit using the
+device's delivery cadence.
+
+### What changed after the repair?
+
+```sh
+deadair diff docs/examples/sentinel/before.json docs/examples/sentinel/after.json
+```
+
+The latest scan passed the gate. London recovered and Dublin met its field target.
+Three rules may still miss late events.
+
+| Check | Before | After | Decision |
+|---|---|---|---|
+| London event age | 1h0m25s | 2m10s | Within 15 minutes. Close the feed finding. |
+| Dublin `SourceIP` | 0 of 20 | 80 of 100 | Meets the 80% field target. |
+| Table p95 ingest delay | 59m27s | 59m12s | Keep the timing issue open. |
+
+Each rule runs every five minutes with a 30-minute lookback, giving it 25 minutes of overlap.
+The table's p95 delay still exceeds that overlap because the sample includes the delayed batch.
+Check the source evidence, measure again once the batch ages out and use rule-matched events
+to count misses.
+
+```sh
+deadair inspect --source CommonSecurityLog docs/examples/sentinel/after.json
+```
+
+![Three Sentinel rules use the same 30-minute lookback and run every five minutes. Their 25-minute overlap is shorter than the measured p95 delay.](assets/sentinel-rules.png)
+
+## Check Windows process logs on Elastic or OpenSearch
+
+```sh
+deadair inspect docs/examples/elastic/before.json
+deadair inspect --producer dispatch-ws-023 docs/examples/elastic/before.json
+deadair diff docs/examples/elastic/before.json docs/examples/elastic/after.json
+```
+
+Use `opensearch` in place of `elastic` for the other capture. The first Windows host,
+`pack-ws-017`, stopped sending current events. On `dispatch-ws-023`, only five of the 20 stored
+command lines were searchable. Compare a raw document with the field mapping. Here,
+15 command lines exceeded `ignore_above`.
+
+The lab raised the limit and indexed those 15 records again. The next sample showed 20 of 20
+command lines indexed. Read each rule's filter to see which hosts it uses. Source membership
+alone leaves the dependency on a specific host unconfirmed.
+[Events and mapping details](examples/README.md#the-command-line-was-present-but-unsearchable)
+
+## Set up a feed in your environment
+
+Save the scan so the on-call engineer can investigate without repeating the queries.
+
+```sh
+deadair scan --json-out report.json --html-out report.html
+deadair inspect report.json
+deadair inspect --all report.json
+```
+
+Use `--source` to see who reads a source, `--rule` to check one detection and `--producer` to
+check one expected feed. Add `--links` to see available SIEM and runbook URLs. Share the static
+HTML report with an investigator who doesn't have the CLI.
+
+To watch one firewall, copy the [Sentinel feed policy](examples/sentinel/feed-policy.json).
+It keeps the five default checks and adds `producer-stale`. If you already use a policy,
+add the producer to that file and keep the checks you need. `gate_classes` replaces the
+default list.
+
+```sh
+cp docs/examples/sentinel/feed-policy.json policy.json
+```
+
+<details markdown="1">
+<summary>View the policy or save it as <code>policy.json</code></summary>
 
 ```json
 {
   "version": 1,
-  "gate_classes": ["dead-detection", "impaired-detection", "producer-stale", "summary-pipeline"],
+  "gate_classes": [
+    "dead-detection", "impaired-detection", "source-degraded",
+    "volume-low", "schema-drift", "producer-stale"
+  ],
   "producers": [{
     "id": "london-edge",
     "source": "CommonSecurityLog",
-    "match": {
-      "DeviceVendor": "Palo Alto Networks",
-      "DeviceProduct": "PAN-OS",
-      "DeviceName": "fw-london-01"
-    },
+    "match": {"DeviceName": "fw-lon-01"},
     "max_stale": "15m",
-    "basis": "ingestion_time",
+    "basis": "event_time",
     "owner": "Network operations",
     "runbook": "https://wiki.example.net/runbooks/firewall-log-delivery"
   }]
 }
 ```
 
-Use the values recorded in your table, and choose a threshold that matches normal delivery.
-`match` accepts exact, case-sensitive `DeviceVendor`, `DeviceProduct`, and `DeviceName` values.
-All configured fields must match. You can define up to 20 feeds; each distinct table, selector and
-clock uses one bounded query over a local Analytics table. The maximum threshold is 24 hours.
+</details>
 
-Use a workspace-specific policy for these expectations. In a fleet file, set `policy_file` on that
-workspace's entry so its feed expectations stay scoped to that workspace.
+Replace `fw-lon-01` with the exact `DeviceName` your firewall reports. Set `max_stale` to
+a delay worth investigating. Update the owner and runbook, then save a scan.
 
 ```sh
-deadair scan --policy policy.json --state-file state.json --json-out report.json
-deadair inspect --producer london-edge report.json
+deadair scan --policy policy.json --state-file state.json --json-out before.json
+deadair inspect --producer london-edge before.json
 ```
 
-The producer view separates:
+The [lab policy](examples/sentinel/policy.json) checks both clocks and samples Dublin's
+`SourceIP`. Only a stale feed can fail that lab scan.
 
-- **Detections requiring this producer:** the rule's parsed filter requires every identity value
-  in the expectation.
-- **Other table consumers:** the rule reads the table, but deadair hasn't proved that it requires
-  this particular producer.
-
-For example, a rule filtered only to `DeviceVendor == 'Palo Alto Networks'` is not a confirmed
-dependency on `fw-london-01`. It may receive events from other Palo Alto devices. A quiet producer
-creates its own finding; it doesn't turn every table consumer into a dead detection.
-
-Define expectations for feeds that normally report, not for security events you hope never occur.
-A firewall sending traffic every few minutes is a useful expectation. A privilege-escalation event
-every hour isn't. deadair never creates feed expectations from detection predicates automatically.
+In a fleet, use `policy_file` on the instance that owns
+the workspace. [Supported fields and query limits](usage.md#monitor-an-expected-feed)
 
 ### Choose the clock
 
-`ingestion_time` is the default for producer expectations: it asks whether Azure is still receiving
-the feed. Use `event_time` when the expectation is about the age of the events themselves. Both can
-matter when a collector is draining an old queue.
+Use `event_time` when you need recent event timestamps. Sentinel defaults to `ingestion_time`
+for a feed, so the limit applies to when records arrived. `compare_clocks` adds the other
+reading for diagnosis. A feed fails on its primary clock. Measure lag with paired timestamps
+from the same row.
 
-Rule freshness follows the rule type. Scheduled rules use event time; NRT rules use ingestion
-time. When both read the same table, the report keeps both observations and applies the appropriate
-one to each rule.
+Scheduled Sentinel rules use event time and NRT rules use ingestion time. If they share a
+table, inspect each rule on its own clock.
 
 ### Schedule expected quiet periods
 
-Add `producer:<id>` to a downtime file to suppress just that feed's alert:
+To suppress an expected quiet period for one feed, prefix its policy ID with `producer:`.
 
 ```json
 {"windows": [{
@@ -109,25 +204,24 @@ Add `producer:<id>` to a downtime file to suppress just that feed's alert:
 }]}
 ```
 
-Pass it with `--downtime-file downtime.json`, or set `downtime_file` on the fleet instance. Using the
-table name instead suppresses every configured producer on that table. The stale observation remains
-visible during maintenance; only the alert is suppressed. Maintenance isn't recovery.
+Pass the file with `--downtime-file downtime.json` or set `downtime_file` on the fleet instance.
+The observation stays visible. Check for fresh events after the window to confirm recovery.
 
 ## Track a summary pipeline
 
-Sentinel rules may read an Analytics summary table populated by a summary rule over cheaper raw
-storage. deadair follows that lineage and reads the latest completed run in `LASummaryLogs`.
-Enable the workspace's Summary Logs diagnostic setting and grant the scanner query access to that
-table. The [credential guide](credentials/sentinel.md) lists the required read actions.
+If a Sentinel rule reads an Analytics summary table, check the job that populates it from
+lower-cost raw storage. deadair follows the dependency to the latest completed run in `LASummaryLogs`.
+Enable the workspace's Summary Logs diagnostic setting and grant the scan identity access to
+the table. [Sentinel credential guide](credentials/sentinel.md)
 
-`summary-pipeline` findings cover failed runs and successes that are overdue for the configured
-schedule, delay, and Azure's retry allowance. Include that class in `gate_classes` if it should
-fail a scan. Missing runtime records or denied access are shown as unavailable evidence, not as a
-pipeline failure.
+A `summary-pipeline` finding means the run failed or the last success is overdue after allowing
+for the schedule, delay and Azure retries. Add the class to `gate_classes` to block on that
+finding. Missing or unreadable runtime records leave the evidence unavailable.
 
 ## Follow the failure through recovery
 
-Keep the policy, scope, and state path the same between scans:
+Use the same policy, scope and state file for both scans. The first scan can exit `1` and still
+write a valid report.
 
 ```sh
 deadair scan --policy policy.json --state-file state.json --json-out before.json
@@ -136,21 +230,22 @@ deadair scan --policy policy.json --state-file state.json --json-out after.json
 deadair diff before.json after.json
 ```
 
-Producer and summary-pipeline findings keep their identities between scans. Recovery needs a new,
-successful observation. Summary jobs must also have a newer successful execution. A permission
-failure, missing response, or removed expectation cannot clear the old failure. Changing the policy
-or scan scope requires a new comparison baseline.
+To close the case, confirm a fresh observation for the same feed or a newer successful
+summary run. For a rule with a measured filter, look for fresh events that match the filter.
+Keep the case open if the newer scan loses read access.
 
-For ongoing checks, run `serve` with the same policy and downtime file. The exporter includes
-producer and summary-pipeline assessment, failure, and suppression metrics. The
-[Prometheus alert examples](../contrib/prometheus-alerts.yml) check scan availability, gated counts,
-and maintenance suppression before alerting. Route missing evidence to the scanner's credential
-owner; route a quiet firewall feed to the team that owns its delivery path.
+`diff` exits `0` if no new gated problem appears. Read the latest verdict and the findings
+still open before closing the case. Use `diff --verbose` for more detail and `diff --json`
+for automation.
+
+For continuous checks, run `serve` with the same policy and downtime settings. Route missing
+permissions to the credential owner and delivery delays to the feed owner.
+[Prometheus examples for availability, gated findings and maintenance](https://github.com/alephnull-sh/deadair/blob/main/contrib/prometheus-alerts.yml)
 
 ## Add an owner and runbook to a source
 
-Source policies take optional contact fields. Leave `max_stale` out if the default freshness window
-is fine:
+Use a source pattern to assign the same owner and runbook to a group of sources. Omit
+`max_stale` to keep the default.
 
 ```json
 {"version": 1, "gate_classes": ["dead-detection", "impaired-detection", "source-degraded", "volume-low", "schema-drift"], "sources": [{
@@ -160,6 +255,5 @@ is fine:
 }]}
 ```
 
-These are report annotations, not notification destinations. deadair doesn't contact the owner or
-open the runbook. Redacted reports pseudonymize owners and omit runbook and native links. Keep the
-unredacted policy and reports in your restricted operations workspace.
+The owner and runbook appear in the report. Use your alerting system to notify the team.
+Redacted reports pseudonymize owners and omit runbook and SIEM links.

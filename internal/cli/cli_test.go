@@ -73,7 +73,7 @@ func fixtureServerCapabilities(t *testing.T, version string, resolveStatus, data
 		]`)
 	})
 	mux.HandleFunc("/winlogbeat-2026.07/_search", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"aggregations":{"latest":{"value":%d}}}`, now.Add(-26*time.Hour).UnixMilli())
+		fmt.Fprintf(w, `{"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0},"aggregations":{"latest":{"value":%d}}}`, now.Add(-26*time.Hour).UnixMilli())
 	})
 	mux.HandleFunc("/logs-endpoint.events.process-default/_search", func(w http.ResponseWriter, r *http.Request) {
 		eventTime := now.Add(-2 * time.Minute).UnixMilli()
@@ -652,7 +652,7 @@ func opensearchFixtureServer(t *testing.T) *httptest.Server {
 		]`)
 	})
 	mux.HandleFunc("/os-stale-2026/_search", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"aggregations":{"latest":{"value":%d}}}`, now.Add(-26*time.Hour).UnixMilli())
+		fmt.Fprintf(w, `{"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0},"aggregations":{"latest":{"value":%d}}}`, now.Add(-26*time.Hour).UnixMilli())
 	})
 	mux.HandleFunc("/_resolve/index/", func(w http.ResponseWriter, r *http.Request) {
 		expression := strings.TrimPrefix(r.URL.Path, "/_resolve/index/")
@@ -1259,6 +1259,7 @@ func TestScanMultiRuleDirectoryAndSARIF(t *testing.T) {
 	t.Setenv("DEADAIR_API_KEY", "testkey")
 
 	dir := t.TempDir()
+	t.Chdir(dir)
 	rulesDir := filepath.Join(dir, "rules")
 	if err := os.MkdirAll(rulesDir, 0o700); err != nil {
 		t.Fatal(err)

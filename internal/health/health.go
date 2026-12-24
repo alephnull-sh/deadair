@@ -186,6 +186,11 @@ func LoadDowntimeFile(path string) ([]DowntimeWindow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading downtime file: %w", err)
 	}
+	return ParseDowntime(data)
+}
+
+// ParseDowntime validates expected downtime windows from JSON.
+func ParseDowntime(data []byte) ([]DowntimeWindow, error) {
 	var in downtimeFile
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

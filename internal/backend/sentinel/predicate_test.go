@@ -27,7 +27,7 @@ func TestExtractPredicateFreshnessCanonicalizesClosedLeadingPredicates(t *testin
 	}
 	want := backend.PredicateFreshnessSelector{
 		Source:     "SecurityEvent",
-		Expression: "DeviceVendor == 'Palo '' Alto' and EventID in (4624, 4625) and OperationName == 'Create'",
+		Expression: `DeviceVendor == "Palo ' Alto" and EventID in (4624, 4625) and OperationName == 'Create'`,
 		Fields:     []string{"DeviceVendor", "EventID", "OperationName"},
 	}
 	if !reflect.DeepEqual(selector, want) {
@@ -50,8 +50,8 @@ func TestExtractPredicateFreshnessCanonicalizesClosedLeadingPredicates(t *testin
 	}
 
 	for name, query := range map[string]string{
-		"plain slash":   `SecurityEvent | where DeviceProduct == 'Contoso/Firewall'`,
-		"doubled quote": `SecurityEvent | where DeviceVendor == 'Contoso''s'`,
+		"plain slash": `SecurityEvent | where DeviceProduct == 'Contoso/Firewall'`,
+		"apostrophe":  `SecurityEvent | where DeviceVendor == "Contoso's"`,
 	} {
 		if selector, ok := ExtractPredicateFreshness(query); !ok || selector.Expression == "" {
 			t.Errorf("%s safe literal selector = %+v, %v", name, selector, ok)
@@ -73,7 +73,7 @@ func TestExtractPredicateFreshnessRejectsAnyUnprovedSlice(t *testing.T) {
 		"filter after projection":     `SecurityEvent | project DeviceVendor | filter DeviceVendor == 'x'`,
 		"later filter":                `SecurityEvent | where DeviceVendor == 'x' | project DeviceVendor | filter DeviceVendor == 'y'`,
 		"unsupported filter":          `SecurityEvent | filter DeviceVendor == 'x' and TimeGenerated > ago(1h)`,
-		"unsupported field":           `SecurityEvent | where Computer == 'host'`,
+		"unsupported field":           `SecurityEvent | where TargetUserName == 'user'`,
 		"unsupported conjunct":        `SecurityEvent | where DeviceVendor == 'x' and TimeGenerated > ago(1h)`,
 		"or expression":               `SecurityEvent | where DeviceVendor == 'x' or DeviceProduct == 'y'`,
 		"predicate function":          `SecurityEvent | where tolower(DeviceVendor) == 'x'`,
@@ -83,6 +83,7 @@ func TestExtractPredicateFreshnessRejectsAnyUnprovedSlice(t *testing.T) {
 		"empty membership":            `SecurityEvent | where DeviceVendor in ()`,
 		"invalid numeric literal":     `SecurityEvent | where EventID == .`,
 		"escaped quote literal":       `SecurityEvent | where DeviceVendor == 'Contoso\'Sec'`,
+		"adjacent string literals":    `SecurityEvent | where DeviceVendor == 'Contoso''s'`,
 		"escaped backslash literal":   `SecurityEvent | where DeviceProduct == 'C:\\Windows'`,
 		"escaped slash literal":       `SecurityEvent | where DeviceProduct == 'Contoso\/Firewall'`,
 		"escaped newline literal":     `SecurityEvent | where DeviceVendor == 'Contoso\nFirewall'`,
@@ -136,9 +137,15 @@ func TestSentinelRuleParsersAttachOnlyProvedPredicateFreshness(t *testing.T) {
 		t.Fatalf("candidate predicate freshness = %+v, installed = %+v", candidate.PredicateFreshness, installed.PredicateFreshness)
 	}
 
-	unsupported := sentinelRule(testAlertRule("unsupported-predicate", `SecurityEvent | where Computer == 'host'`), nil, true)
+	unsupported := sentinelRule(testAlertRule("unsupported-predicate", `SecurityEvent | where TargetUserName == 'user'`), nil, true)
 	if len(unsupported.PredicateFreshness) != 0 {
 		t.Fatalf("unsupported predicate attached freshness selector: %+v", unsupported.PredicateFreshness)
+	}
+	for _, field := range []string{"Computer", "CollectorHostName", "_ResourceId"} {
+		producer := sentinelRule(testAlertRule("producer-predicate", `Syslog | where `+field+` == 'identity'`), nil, true)
+		if len(producer.PredicateFreshness) != 1 || !producer.PredicateFreshness[0].ProducerOnly {
+			t.Errorf("%s predicate selector = %+v, want producer-only", field, producer.PredicateFreshness)
+		}
 	}
 }
 

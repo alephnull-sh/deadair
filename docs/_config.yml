@@ -1,6 +1,6 @@
 title: deadair
 author: Nikhil Satyakrishna
-description: SIEM detection coverage health for Elastic Security, OpenSearch Security Analytics, and Microsoft Sentinel.
+description: Check which detection rules have lost their logs in Microsoft Sentinel, Elastic Security and OpenSearch Security Analytics.
 url: "https://alephnull-sh.github.io"
 baseurl: "/deadair"
 

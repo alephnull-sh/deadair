@@ -1,6 +1,7 @@
 package report
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,14 +62,38 @@ type SourcePolicy struct {
 }
 
 type ProducerPolicy struct {
-	ID       string                 `json:"id"`
-	Source   string                 `json:"source"`
-	Match    map[string]string      `json:"match"`
-	MaxStale string                 `json:"max_stale"`
-	Basis    backend.FreshnessBasis `json:"basis,omitempty"`
-	Owner    string                 `json:"owner,omitempty"`
-	Runbook  string                 `json:"runbook,omitempty"`
-	duration time.Duration
+	ID            string                    `json:"id"`
+	Source        string                    `json:"source"`
+	Match         map[string]string         `json:"match"`
+	MaxStale      string                    `json:"max_stale"`
+	Basis         backend.FreshnessBasis    `json:"basis,omitempty"`
+	CompareClocks bool                      `json:"compare_clocks,omitempty"`
+	FieldPresence *backend.FieldExpectation `json:"field_presence,omitempty"`
+	Owner         string                    `json:"owner,omitempty"`
+	Runbook       string                    `json:"runbook,omitempty"`
+	duration      time.Duration
+}
+
+func (p *ProducerPolicy) UnmarshalJSON(data []byte) error {
+	type producerPolicy ProducerPolicy
+	raw := struct {
+		*producerPolicy
+		FieldPresence json.RawMessage `json:"field_presence"`
+	}{producerPolicy: (*producerPolicy)(p)}
+	if err := decodePolicyJSON(data, &raw); err != nil {
+		return err
+	}
+	if len(raw.FieldPresence) == 0 {
+		return nil
+	}
+	// Decode into a value so an explicit null is validated as an empty
+	// expectation instead of being mistaken for an omitted expectation.
+	var expected backend.FieldExpectation
+	if err := decodePolicyJSON(raw.FieldPresence, &expected); err != nil {
+		return fmt.Errorf("field_presence: %w", err)
+	}
+	p.FieldPresence = &expected
+	return nil
 }
 
 func safePolicyText(value string) bool {
@@ -89,7 +114,10 @@ func (p *Policy) ProducerExpectations() []backend.ProducerExpectation {
 	}
 	out := make([]backend.ProducerExpectation, 0, len(p.Producers))
 	for _, item := range p.Producers {
-		out = append(out, backend.ProducerExpectation{ID: item.ID, Source: item.Source, Match: item.Match, Basis: item.Basis, MaxStale: item.duration})
+		out = append(out, backend.ProducerExpectation{
+			ID: item.ID, Source: item.Source, Match: item.Match, Basis: item.Basis,
+			MaxStale: item.duration, CompareClocks: item.CompareClocks, FieldPresence: item.FieldPresence,
+		})
 	}
 	return out
 }
@@ -116,16 +144,13 @@ func LoadPolicy(path string, now time.Time) (*Policy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading policy file: %w", err)
 	}
+	return ParsePolicy(data, now)
+}
+
+// ParsePolicy validates a policy from JSON.
+func ParsePolicy(data []byte, now time.Time) (*Policy, error) {
 	var p Policy
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
-		return nil, fmt.Errorf("parsing policy file: %w", err)
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			err = fmt.Errorf("multiple JSON values")
-		}
+	if err := decodePolicyJSON(data, &p); err != nil {
 		return nil, fmt.Errorf("parsing policy file: %w", err)
 	}
 	if now.IsZero() {
@@ -135,6 +160,21 @@ func LoadPolicy(path string, now time.Time) (*Policy, error) {
 		return nil, fmt.Errorf("invalid policy: %w", err)
 	}
 	return &p, nil
+}
+
+func decodePolicyJSON(data []byte, value any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(value); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("multiple JSON values")
+		}
+		return err
+	}
+	return nil
 }
 
 func (p *Policy) validate(now time.Time) error {
@@ -189,12 +229,31 @@ func (p *Policy) validate(now time.Time) error {
 			return fmt.Errorf("sources[%d] requires a printable owner and an HTTP(S) runbook URL without credentials", i)
 		}
 	}
-	if len(p.Producers) > 20 {
-		return fmt.Errorf("at most 20 producers can be assessed per scan")
+	producerQueries := len(p.Producers)
+	if producerQueries > backend.MaxProducerQueries {
+		return fmt.Errorf("at most %d producers can be assessed per scan", backend.MaxProducerQueries)
 	}
 	seenProducers := map[string]bool{}
 	for i := range p.Producers {
 		item := &p.Producers[i]
+		if item.CompareClocks {
+			producerQueries++
+		}
+		if field := item.FieldPresence; field != nil {
+			producerQueries++
+			if !backend.ValidPresenceField(field.Field) {
+				return fmt.Errorf("producers[%d].field_presence.field must be a safe field identifier", i)
+			}
+			if field.MinEvents < 1 || field.MinEvents > 1_000_000 {
+				return fmt.Errorf("producers[%d].field_presence.min_events must be an integer from 1 to 1000000", i)
+			}
+			if field.MinPercent < 1 || field.MinPercent > 100 {
+				return fmt.Errorf("producers[%d].field_presence.min_percent must be an integer from 1 to 100", i)
+			}
+		}
+		if producerQueries > backend.MaxProducerQueries {
+			return fmt.Errorf("producers reserve at most %d measurements per scan, including compare_clocks and field_presence", backend.MaxProducerQueries)
+		}
 		if item.ID == "" || len(item.ID) > 80 || strings.ContainsFunc(item.ID, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') }) {
 			return fmt.Errorf("producers[%d].id must use lowercase letters, digits, hyphens, or underscores", i)
 		}
@@ -205,16 +264,28 @@ func (p *Policy) validate(now time.Time) error {
 		if item.Source == "" || !safePolicyText(item.Source) || len(item.Match) == 0 || len(item.Match) > 3 {
 			return fmt.Errorf("producers[%d] requires a local source and identity fields", i)
 		}
+		var sentinelIdentity, searchIdentity bool
 		for field, value := range item.Match {
-			if field != "DeviceVendor" && field != "DeviceProduct" && field != "DeviceName" {
-				return fmt.Errorf("producers[%d].match supports DeviceVendor, DeviceProduct, and DeviceName only", i)
+			switch {
+			case backend.SentinelIdentityField(field):
+				sentinelIdentity = true
+			case backend.SearchIdentityField(field):
+				searchIdentity = true
+			default:
+				return fmt.Errorf("producers[%d].match uses an unsupported identity field", i)
 			}
 			if value == "" || len(value) > 256 || !safePolicyText(value) {
 				return fmt.Errorf("producers[%d] has an invalid identity value", i)
 			}
 		}
+		if sentinelIdentity && searchIdentity {
+			return fmt.Errorf("producers[%d].match cannot combine Sentinel and search engine identity fields", i)
+		}
 		if item.Basis == "" {
 			item.Basis = backend.FreshnessIngestionTime
+			if searchIdentity {
+				item.Basis = backend.FreshnessEventTime
+			}
 		}
 		if item.Basis != backend.FreshnessEventTime && item.Basis != backend.FreshnessIngestionTime {
 			return fmt.Errorf("producers[%d].basis must be event_time or ingestion_time", i)
@@ -271,7 +342,7 @@ func (p *Policy) MaxStaleFor(source string, fallback time.Duration) time.Duratio
 	return p.maxStale(source, fallback)
 }
 
-func (p *Policy) apply(findings []Finding) PolicySummary {
+func (p *Policy) apply(findings []Finding, scope ScanScope) PolicySummary {
 	summary := PolicySummary{
 		Version: p.Version, SeverityThreshold: p.SeverityThreshold,
 		GateClasses: append([]string(nil), p.GateClasses...), AcceptedExpired: len(p.expiredByID),
@@ -293,7 +364,7 @@ func (p *Policy) apply(findings []Finding) PolicySummary {
 		if expired, ok := p.expiredByID[finding.ID]; ok {
 			finding.Accepted = &FindingAcceptance{Status: "expired", Reason: expired.Reason, ExpiresAt: expired.ExpiresAt}
 		}
-		if !classes[finding.Class] {
+		if !classes[finding.Class] || (scope.Mode == "candidate" && !scope.includesCandidateRule(finding.RuleID)) {
 			continue
 		}
 		if p.SeverityThreshold != "" && finding.RuleID != "" {

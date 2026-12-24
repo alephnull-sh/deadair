@@ -29,6 +29,11 @@ func scanUsage(w io.Writer) {
 Run a live, read-only assessment. Exit 0 passes the configured gate, 1 means
 gated findings, and 2 means the scan could not complete.
 
+Examples:
+  deadair scan --json-out today.json
+  deadair scan --rule rules/ --sarif-out findings.sarif
+  deadair scan --policy feeds.json --state-file state.json --json-out today.json
+
 Connection:
   --backend NAME              elastic, opensearch, or sentinel (default: elastic)
   --es-url URL                Elasticsearch URL (DEADAIR_ES_URL)
@@ -53,6 +58,7 @@ Connection:
 
 Output:
   --json                      print JSON instead of the terminal report
+  --verbose                   expand a single target's terminal report
   --json-out FILE             write the JSON report to FILE
   --html-out FILE             write a static HTML report to FILE
   --sarif-out FILE            write a SARIF v2.1.0 report to FILE
@@ -65,7 +71,7 @@ Scope:
   --exclude PATTERN           exclude matching sources; repeatable
   --max-stale DURATION        source freshness window (default: 30m)
   --downtime-file FILE        expected source downtime windows
-  --policy FILE               local freshness, acceptance, and gate policy
+  --policy FILE               expected feeds, field checks, thresholds and gates
   --rule PATH                 evaluate candidate rule file or directory; repeatable
 
 Fleet:
@@ -122,12 +128,17 @@ Guide: `+usageGuideURL)
 }
 
 func diffUsage(w io.Writer) {
-	fmt.Fprintln(w, `Usage: deadair diff [--json] OLD_REPORT NEW_REPORT
+	fmt.Fprintln(w, `Usage: deadair diff [--json] [--verbose] OLD_REPORT NEW_REPORT
 
 Compare two JSON reports. Exit 1 means the newer report contains regressions.
 Exit 2 means the reports cannot be compared, including incomplete candidate scans.
+Exit 0 can include existing problems. Field coverage changes are advisory.
 
-  --json  print the diff as JSON
+  --json     print the diff as JSON
+  --verbose  expand the terminal comparison
+
+Example:
+  deadair diff before.json after.json
 
 Guide: `+usageGuideURL+`#gate-detection-changes`)
 }
@@ -135,18 +146,22 @@ Guide: `+usageGuideURL+`#gate-detection-changes`)
 func inspectUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage: deadair inspect [options] REPORT
 
-Investigate a source, expected producer, or rule in a saved JSON report.
-This command does not contact the SIEM. Omit the filters to show source and producer records.
+Investigate a saved JSON report. This command does not contact the SIEM.
+Start with the overview or choose one filter to see the evidence.
 
 Options:
   --source NAME      exact source name to investigate
-  --producer ID      expected producer to investigate; cannot combine with --source or --rule
-  --rule ID_OR_NAME  rule ID or exact rule name to investigate; cannot combine with --source or --producer
+  --producer ID      expected feed ID from the policy
+  --rule ID_OR_NAME  rule ID or exact rule name
+  --all              show all source and feed records
+  -v, --verbose      expand the selected view, or show all records without a filter
   --instance NAME    select an instance in a fleet report
   --links            include native SIEM and runbook links
 
 Examples:
+  deadair inspect report.json
   deadair inspect --source CommonSecurityLog report.json
+  deadair inspect --verbose --source CommonSecurityLog report.json
   deadair inspect --producer london-edge report.json
   deadair inspect --rule "PowerShell from legacy endpoints" report.json
 

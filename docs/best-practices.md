@@ -1,151 +1,140 @@
 # Best practices
 
-Treat the first report as a coverage audit. Use later reports to catch regressions. Paging on every
-first-run finding will only teach people to ignore the tool. The
-[usage guide](usage.md#read-the-findings) defines the report terms and evidence behind each finding.
+Use the first scan to audit coverage. Use later scans to catch changes.
+
+- [Roll out with a baseline](#roll-out-in-this-order) and [route findings](#route-to-the-right-owners).
+- [Set a feed expectation and close a finding](#monitor-and-verify-a-feed).
+- [Set up credentials](#credentials), [run fleets](#fleets-and-mssps), and
+  [protect scan output](#handle-artifacts-carefully).
 
 ## Roll out in this order
 
-1. Run one manual scan.
-
-   ```sh
-   deadair check
-   deadair scan --json-out first-report.json --html-out first-report.html
-   ```
-
-   Review it with detection engineering and telemetry pipeline owners. For each finding, inspect
-   the rule patterns, matched sources, and source-health evidence before assigning a cause. Expect
-   backlog in mature environments: disabled integrations, old rule packs, stale lab data, and
-   sources that were never fully onboarded.
-
-2. Clean up the obvious noise.
-
-   Classify findings as accepted scope, onboarding work, regression, or incomplete deadair
-   visibility. Fix pattern typos. Disable rules that are intentionally out of scope. Ticket missing
-   data sources. Move slow or scheduled sources into downtime windows where that is the real
-   operating model.
-
-3. Gate on changes, not the whole backlog.
-
-   ```sh
-   deadair scan --rule candidate-rule.json
-   deadair diff yesterday.json today.json
-   ```
-
-   Use `scan --rule` in detection PRs. Use `diff` in scheduled jobs while the initial backlog is
-   still open.
-
-4. Add continuous monitoring.
-
-   ```sh
-   deadair serve --state-file /var/lib/deadair/state.json --interval 15m
-   ```
-
-   Let baselines warm up before routing alerts. Start with tickets or chat notifications, then
-   page only for findings your team has agreed are actionable.
+1. Run `deadair check`. Fix failures marked `BLOCKED` and review any limits before saving the
+   first scan with `deadair scan --json-out first-report.json --html-out first-report.html`.
+   Open it with `deadair inspect first-report.json`. Verify a known-good rule and source pair,
+   then review the largest groups of failures with detection engineering and telemetry owners.
+   [Read the findings](usage.md#read-the-findings).
+2. Classify findings by action. Record accepted gaps, ticket missing integrations, correct stale
+   patterns, and investigate credential or query limitations. Review rules for out-of-scope
+   integrations with their owners. Put expected quiet periods in a downtime file.
+3. Use `deadair scan --rule candidate-rule.json --json-out candidate.json` in detection PRs.
+   Treat exit `1` as a gated finding and exit `2` as a scan or evidence problem. Keep the
+   policy and allowed Sentinel workspace mappings under review, outside an untrusted PR's
+   control. Use `deadair diff yesterday.json today.json` in scheduled jobs while the first-scan
+   backlog is open. [CI setup](usage.md#run-a-candidate-check-in-github-actions).
+4. When you're ready for continuous monitoring, run
+   `deadair serve --state-file /var/lib/deadair/state.json --interval 15m`.
+   Keep the same state file across scans so baselines can warm up. Start with tickets or chat
+   notifications and reserve paging for findings your team knows how to act on.
 
 ## Keep findings actionable
 
-Do not alert on a count without the evidence needed to investigate it. A useful ticket or message
-contains the SIEM instance, rule, configured patterns, matched sources, source state, whether the
-finding is new, and the expected first owner. The terminal view is useful for orientation; retain
-the JSON report for diagnostic detail.
-
-Example:
+Include the instance, rule, configured pattern, resolved sources, source status, whether the
+finding is new, and the first owner. For a producer, add its ID, primary clock, and threshold.
+Include the field counts and window when the ticket concerns field coverage. Keep the JSON
+report in restricted storage so the owner can check the evidence.
 
 ```text
-tenant:             acme-prod
-rule:               Suspicious PowerShell execution
-finding:            no matching source
-configured pattern: winlogbeat-*
-matched sources:    none
-first seen:         2026-07-16T08:00:00Z
-owner:              detection engineering
+Instance          acme-prod
+Rule              Suspicious PowerShell execution
+Finding           no matching source
+Pattern           winlogbeat-*
+Matched sources   none
+First seen        2026-07-16T08:00:00Z
+Owner             detection engineering
 ```
 
-- Keep `--max-stale` close to the expected cadence of your sources. A global value that is too
-  high hides real source outages.
-- Use `--downtime-file` for maintenance or scheduled quiet periods. It suppresses expected
-  findings and protects baselines while still showing the source in reports.
-- Do not start by lowering `--volume-warmup`, `--volume-hysteresis`, or
-  `--volume-min-samples`. After a week of history, run `deadair tune` and adjust from observed
-  variance.
-- Enable `--schema` where parser and integration changes have caused misses before. Expect a
-  drift finding after legitimate package upgrades; triage it like a parser change, not a page.
-- Treat `unknown` as a setup problem, not a healthy source. If many sources are unknown, fix
-  `@timestamp` mappings and read privileges.
-- Before triaging no-match findings, verify one known-good rule/source pair. A role that cannot see
-  an expected source makes it indistinguishable from an absent one.
+- Verify one known-good rule/source pair before routing no-match findings. A source outside
+  the scanner credential's permissions can look absent.
+- Set `--max-stale` or a source policy to match expected delivery. Use `--downtime-file` for
+  scheduled quiet periods so the source stays visible and the idle period stays out of the volume
+  baseline.
+- Keep the baseline defaults until you have enough comparable samples. Run `deadair tune` after
+  collecting history and tune `--volume-warmup`, `--volume-hysteresis`, or `--volume-min-samples` from
+  observed variance.
+- Enable `--schema` with `--state-file` where parser changes have caused misses. Check drift
+  findings against package and pipeline releases before paging.
+- If many sources show `unknown`, check timestamp mappings, read privileges, and the underlying
+  queries.
 
 ## Route to the right owners
 
-| Signal | Good first owner |
+| Signal | First owner |
 |---|---|
-| no matching source rules (`disconnected` in JSON) | detection engineering |
-| all matching sources stale or empty (`starved` in JSON) | telemetry pipeline owner, with detection engineering copied |
-| stale, empty, or low-volume sources | collector, forwarder, pipeline, or source-system owner |
-| missing fields or schema drift | parser/integration owner and detection engineering |
-| lag blind window | detection engineering and pipeline owner |
-| unused telemetry | detection engineering and cost/platform owner |
-| failed tenant scan | tenant onboarding or credential owner |
-| expected Sentinel producer quiet | owner of that device feed and its collector |
-| failed or overdue summary job | summary-query owner and Log Analytics platform team |
+| No matching source (`disconnected`) | Detection engineering after checking credential scope. |
+| All matched sources stale or empty (`starved`) | Telemetry pipeline owner, with detection engineering copied. |
+| Stale, empty, or low-volume source | Collector, pipeline, or source-system owner. |
+| Missing fields or schema drift | Parser or integration owner and detection engineering. |
+| Lag blind window | Detection engineering and telemetry pipeline owner. |
+| Unused telemetry | Detection engineering and the cost or platform owner. |
+| Failed tenant scan | Tenant onboarding, credential, or network owner. |
+| Quiet expected feed | Owner of the sender and collector. |
+| Field below its expected presence threshold | Parser, mapping, or ingestion transform owner. |
+| Unverified feed or field check | Scanner access or policy owner. |
+| Failed or overdue summary job | Summary-query owner and Log Analytics platform team. |
 
-The finding class matters. A rule dependency finding and a source-health finding may describe the
-same incident, but they often belong to different queues.
+A quiet firewall can share `CommonSecurityLog` with other devices that still send data. Attach the
+detections whose filters require that firewall. List the remaining rules as table consumers.
+[Source and producer views](investigate.md).
 
-Use the [source and producer view](investigate.md) to keep those relationships in the ticket. Don't
-attach every `CommonSecurityLog` consumer to an outage affecting one firewall. Define expected feed
-cadence explicitly, and use maintenance to suppress alerts without erasing what the scan observed.
+## Monitor and verify a feed
+
+1. Start with one regular sender in a shared source. Set its primary clock and threshold from the
+   cadence the team expects. Record an owner and runbook. Add `producer-stale` to the policy
+   when the team is ready to gate on missed freshness. Use field checks and the Sentinel comparison
+   clock for diagnosis. [Producer policy and backend limits](usage.md#monitor-an-expected-feed).
+2. Save a before report and run `deadair inspect --producer ID before.json` to collect the latest
+   timestamp, field counts, and the first check. A small sample needs more events. A missing or
+   unreadable field needs a schema or access check. Verify the feed's primary clock and identity
+   before assigning a delivery outage.
+3. Keep the same policy, scan scope, and state file for the follow-up scan. Close a quiet-feed
+   finding when the diff confirms recovery from a newer primary-clock observation outside
+   maintenance. Investigate `unverified_recoveries` and keep existing findings in the queue
+   after a passing diff. [Compare scans](usage.md#compare-scheduled-scans).
 
 ## Credentials
 
-- Use one least-privilege credential per SIEM instance. `deadair setup <backend>` prints the
-  required role.
-- Do not use admin credentials. Trusted Elastic and OpenSearch integration tests verify the
-  documented roles and representative write denials. Sentinel uses a separate recorded conformance
-  lab; see [validation status](validation.md) for its tested boundary.
-- Prefer secret files for daemons, with mode `0600`, or your normal secret manager writing those
-  files.
-- Rotate deadair credentials like any other monitoring credential. Run `deadair check` after
-  rotation.
+Scope each reader to the SIEM instances and sources it needs. Run `deadair setup <backend>` for
+the role and `deadair check` after rotation. For daemons that use secret files, set mode `0600` and
+keep them readable by the service user.
+
+[Elastic](credentials/elastic.md) · [OpenSearch](credentials/opensearch.md) ·
+[Microsoft Sentinel](credentials/sentinel.md)
+
+Trusted Elastic and OpenSearch integration tests verify the documented roles and representative
+write denials. Sentinel uses a separate recorded conformance lab. [Validation status](validation.md).
 
 ## Fleets and MSSPs
 
-- Use one credential per tenant. A shared admin credential defeats the safety model.
-- Keep instance names stable. They key metrics, state files, baseline history, and redacted
-  digests.
-- Run `deadair check --fleet fleet.json` after onboarding or rotating any tenant.
-- Use `--redact` before authorized cross-team reporting. Review the result because counts, timing,
-  volumes, and finding classes remain visible.
-- Size the interval from observed scan time. Fleet scans are sequential, so wall time is roughly
-  the sum of tenant scan times.
-- Route `deadair_instance_up == 0` to the person who owns that tenant's credential and network
-  path. Do not let one unreachable tenant hide the rest of the fleet.
+- Keep instance names stable. Metrics, state, baselines, and redacted digests use them.
+- Run `deadair check --fleet fleet.json` after onboarding a tenant or rotating its credential.
+- Size the interval from observed fleet scan time. The default is sequential. Use
+  `--fleet-concurrency` to run independent scans in parallel.
+- Route `deadair_instance_up == 0` to the owner of the affected tenant's credential and network
+  path. The report still includes successful tenants.
 
-For a full MSSP deployment shape, see [mssp.md](mssp.md).
+[MSSP deployment guide](mssp.md).
 
 ## Handle artifacts carefully
 
-- Unredacted JSON, HTML reports, and state files are sensitive. They name blind rules and exposed
-  telemetry gaps.
-- POSIX builds write reports and state `0600`. On Windows, protect output directories with ACLs.
-- Keep the exporter on loopback or behind authenticated scraping. Metric labels can reveal source
-  and tenant names.
-- Redaction pseudonymizes identifiers; it does not declassify a report. Share only with an
-  authorized recipient after reviewing the remaining evidence.
+- Store unredacted JSON and HTML reports and state files as sensitive SOC data. POSIX builds write
+  them with mode `0600`. On Windows, restrict output directories with ACLs.
+- Use `--redact` before authorized sharing. Review the remaining evidence, including counts,
+  timing, volumes, and finding classes.
+- Keep the exporter on loopback or behind authenticated scraping. Metric labels can reveal tenant
+  and source names.
 - Use `--ca-cert` for private CAs. Reserve `--insecure-skip-verify` for labs.
 
 <span id="know-the-limits"></span>
 
 ## Know what the result means
 
-- deadair checks whether a rule can see its observable data prerequisites. It does not evaluate
-  rule logic, replay events, or tune detections.
-- Findings describe observed evidence, not root cause. Pattern changes, onboarding scope, source
-  outages, and credential visibility can produce similar first-order symptoms.
-- Unmapped Elastic and OpenSearch cross-cluster inputs are listed as `remote_rules`. Scan the remote
-  cluster as its own fleet instance if you need coverage proof.
-- Sentinel can assess mapped literal `workspace()` references. Cross-subscription execution also
-  needs a recent matching `SentinelHealth` event for the rule. See the
-  [Sentinel usage guide](usage.md#cross-workspace-rules) for the evidence rules.
+deadair checks whether an enabled rule can access its data prerequisites. Verify rule execution
+and alerts in the SIEM, where you can also test rule logic and replay events. A missing source can
+come from a pattern change, onboarding gap, outage, or credential scope. Check the evidence before
+assigning a cause.
+
+Unmapped Elastic and OpenSearch cross-cluster inputs appear in `remote_rules`. Scan the remote
+cluster as a separate fleet instance to assess it. Sentinel can check explicitly mapped literal
+`workspace()` references. Cross-subscription execution requires a recent matching
+`SentinelHealth` event for the installed rule. [Cross-workspace evidence](usage.md#cross-workspace-rules).

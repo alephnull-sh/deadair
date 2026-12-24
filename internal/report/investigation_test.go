@@ -15,7 +15,7 @@ import (
 func TestSourceInvestigationKeepsRuleClocksAndSeverity(t *testing.T) {
 	now := time.Now().UTC()
 	rules := []backend.Rule{{ID: "scheduled", Name: "Old event data", Enabled: true, Severity: "critical", Patterns: []string{"CommonSecurityLog"}},
-		{ID: "nrt", Name: "New arrivals", Enabled: true, Severity: "high", TimestampOverride: "ingestion_time()", Patterns: []string{"CommonSecurityLog"}},
+		{ID: "nrt", Name: "New arrivals", Enabled: true, Severity: "high", RuleType: "nrt", TimestampOverride: "ingestion_time()", Patterns: []string{"CommonSecurityLog"}},
 		{ID: "disabled", Enabled: false, Patterns: []string{"CommonSecurityLog"}}}
 	clock := func(last time.Time) backend.FreshnessEvidence {
 		return backend.FreshnessEvidence{Status: backend.EvidenceAssessed, ObservedAt: now, LastEvent: last, Window: 24 * time.Hour}

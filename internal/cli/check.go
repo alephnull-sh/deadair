@@ -167,13 +167,13 @@ func runCheckWithTargets(args []string, stdout, stderr io.Writer, resolveTargets
 
 	switch {
 	case !ready:
-		fmt.Fprintln(stdout, color(stdout, "31;1", "BLOCKED"))
+		fmt.Fprintln(stdout, color(stdout, toneFailure, "BLOCKED"))
 		fmt.Fprintln(stdout, "A required read path failed. Fix the failures below before scanning.")
 	case limited:
-		fmt.Fprintln(stdout, color(stdout, "33;1", "READY WITH LIMITS"))
+		fmt.Fprintln(stdout, color(stdout, toneWarning, "READY WITH LIMITS"))
 		fmt.Fprintln(stdout, "Live scans can run, but one or more checks have limits.")
 	default:
-		fmt.Fprintln(stdout, color(stdout, "32;1", "READY"))
+		fmt.Fprintln(stdout, color(stdout, toneGood, "READY"))
 		fmt.Fprintln(stdout, "The credential can read rules, sources, and native resolution evidence.")
 	}
 	if _, err := io.Copy(stdout, &details); err != nil {
@@ -219,9 +219,9 @@ func probeNativeInputResolution(ctx context.Context, resolver backendpkg.Resolve
 
 func mark(w io.Writer, good bool) string {
 	if good {
-		return color(w, "32", "ok")
+		return color(w, toneGood, "ok")
 	}
-	return color(w, "31", "FAIL")
+	return color(w, toneFailure, "FAIL")
 }
 
 func authHint(w io.Writer, err error) {

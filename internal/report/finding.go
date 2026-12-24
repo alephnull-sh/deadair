@@ -3,6 +3,8 @@ package report
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,26 +27,32 @@ type ScanScope struct {
 	CandidateRuleIDs []string `json:"candidate_rule_ids,omitempty"`
 }
 
+func (s ScanScope) includesCandidateRule(ruleID string) bool {
+	return ruleID != "" && (len(s.CandidateRuleIDs) == 0 || slices.Contains(s.CandidateRuleIDs, ruleID))
+}
+
 // Finding is the stable, reason-level representation used for lifecycle,
 // policy, and safe diffs. The older finding arrays remain in reports for
 // compatibility and terminal rendering.
 type Finding struct {
-	ID              string             `json:"id"`
-	Class           string             `json:"class"`
-	Reason          string             `json:"reason,omitempty"`
-	RuleID          string             `json:"rule_id,omitempty"`
-	BackendObjectID string             `json:"backend_object_id,omitempty"`
-	RuleName        string             `json:"rule_name,omitempty"`
-	Severity        string             `json:"severity,omitempty"`
-	Source          string             `json:"source,omitempty"`
-	Dependency      string             `json:"dependency,omitempty"`
-	FirstSeen       time.Time          `json:"first_seen"`
-	LastSeen        time.Time          `json:"last_seen"`
-	Occurrences     int                `json:"occurrences"`
-	RecoveredAt     *time.Time         `json:"recovered_at,omitempty"`
-	Accepted        *FindingAcceptance `json:"accepted,omitempty"`
-	Gates           bool               `json:"gates"`
-	Suppressed      bool               `json:"suppressed,omitempty"`
+	ID                   string                   `json:"id"`
+	Class                string                   `json:"class"`
+	Reason               string                   `json:"reason,omitempty"`
+	RuleID               string                   `json:"rule_id,omitempty"`
+	BackendObjectID      string                   `json:"backend_object_id,omitempty"`
+	RuleName             string                   `json:"rule_name,omitempty"`
+	Severity             string                   `json:"severity,omitempty"`
+	Source               string                   `json:"source,omitempty"`
+	Dependency           string                   `json:"dependency,omitempty"`
+	FirstSeen            time.Time                `json:"first_seen"`
+	LastSeen             time.Time                `json:"last_seen"`
+	Occurrences          int                      `json:"occurrences"`
+	RecoveredAt          *time.Time               `json:"recovered_at,omitempty"`
+	Accepted             *FindingAcceptance       `json:"accepted,omitempty"`
+	Gates                bool                     `json:"gates"`
+	Suppressed           bool                     `json:"suppressed,omitempty"`
+	IngestLagBaseline    *state.IngestLagBaseline `json:"ingest_lag_baseline,omitempty"`
+	PredicateFingerprint string                   `json:"predicate_fingerprint,omitempty"`
 }
 
 type FindingAcceptance struct {
@@ -59,15 +67,22 @@ func stableFindingID(targetID, instance, backendName, class, ruleID, reason, sou
 	return "finding-" + hex.EncodeToString(sum[:])[:20]
 }
 
-func (r *Report) buildFindings(store *state.Store, policy *Policy) {
+func (r *Report) buildFindings(store *state.Store, policy *Policy, predicates map[string]rulePredicate) {
 	findings := make([]Finding, 0, len(r.DeadDetections)+len(r.ImpairedDetections)+len(r.Sources)+len(r.UnusedTelemetry)+len(r.PartialInputCoverage))
+	var lagBaselines map[ruleSource]*state.IngestLagBaseline
 	findings = append(findings, r.monitoringFindings()...)
 	for _, dead := range r.DeadDetections {
 		ruleID := logicalDetectionRuleID(dead.ID, dead.RuleID)
+		var fingerprint string
+		if predicate := predicates[ruleID]; dead.Reason == ReasonStarved && len(dead.Sources) == 1 &&
+			predicate.source == dead.Sources[0] {
+			fingerprint = predicate.fingerprint
+		}
 		findings = append(findings, Finding{
 			ID:    stableFindingID(r.TargetID, r.Instance, r.Backend, FindingDead, ruleID, dead.Reason, "", ""),
 			Class: FindingDead, Reason: dead.Reason, RuleID: ruleID,
 			BackendObjectID: dead.BackendObjectID, RuleName: dead.Name, Severity: dead.Severity,
+			PredicateFingerprint: fingerprint,
 		})
 	}
 	for _, impaired := range r.ImpairedDetections {
@@ -77,12 +92,16 @@ func (r *Report) buildFindings(store *state.Store, policy *Policy) {
 			case ReasonMissingFields:
 				findings = append(findings, r.missingFieldFindings(impaired)...)
 			case ReasonLagBlindWindow:
+				if lagBaselines == nil {
+					lagBaselines = r.ingestLagBaselines()
+				}
 				for _, source := range impaired.LagSources {
 					findings = append(findings, Finding{
 						ID:    stableFindingID(r.TargetID, r.Instance, r.Backend, FindingImpaired, ruleID, reason, source, ""),
 						Class: FindingImpaired, Reason: reason, RuleID: ruleID,
 						BackendObjectID: impaired.BackendObjectID, RuleName: impaired.Name,
 						Severity: impaired.Severity, Source: source,
+						IngestLagBaseline: lagBaselines[ruleSource{ruleID, source}],
 					})
 				}
 			case ReasonSourcePlanIncompatible:
@@ -154,14 +173,27 @@ func (r *Report) buildFindings(store *state.Store, policy *Policy) {
 	sort.Slice(findings, func(i, j int) bool { return findings[i].ID < findings[j].ID })
 	r.applyFindingLifecycle(findings, store)
 	if policy != nil {
-		summary := policy.apply(r.Findings)
+		summary := policy.apply(r.Findings, r.Scope)
 		r.Policy = &summary
-		for _, finding := range r.Findings {
-			if finding.Gates {
-				r.Summary.GatedFindings++
-			}
+	} else if r.Scope.Mode == "candidate" {
+		for i := range r.Findings {
+			r.Findings[i].Gates = r.candidateFindingGates(r.Findings[i])
 		}
 	}
+	for _, finding := range r.Findings {
+		if finding.Gates {
+			r.Summary.GatedFindings++
+		}
+	}
+}
+
+func (r *Report) candidateFindingGates(finding Finding) bool {
+	if !r.Scope.includesCandidateRule(finding.RuleID) || finding.Suppressed ||
+		(finding.Accepted != nil && finding.Accepted.Status == "active") {
+		return false
+	}
+	// Older reports left Gates unset for the default candidate policy.
+	return finding.Gates || r.Policy == nil && (finding.Class == FindingDead || finding.Class == FindingImpaired)
 }
 
 func (r *Report) missingFieldFindings(impaired ImpairedDetection) []Finding {
@@ -235,13 +267,14 @@ func (r *Report) applyFindingLifecycle(findings []Finding, store *state.Store) {
 		finding.Occurrences = previous.Occurrences
 		store.Findings[stateKey] = previous
 	}
+	recovery := findingRecovery{report: r}
 	for stateKey, previous := range store.Findings {
 		if previous.ScopeID != scopeID || current[previous.FindingID] || !previous.Active ||
 			previous.TargetID != r.TargetID || previous.Instance != r.Instance || previous.Backend != r.Backend {
 			continue
 		}
 		previousFinding := findingFromState(previous.FindingID, previous)
-		if !findingRecoveryConfirmed(r, previousFinding) {
+		if !recovery.confirmed(previousFinding) {
 			continue
 		}
 		recoveredAt := now
@@ -261,6 +294,8 @@ func copyFindingToState(f *Finding, out *state.FindingState, r *Report, scopeID 
 	out.RuleID, out.BackendObjectID = f.RuleID, f.BackendObjectID
 	out.RuleName, out.Severity = f.RuleName, f.Severity
 	out.Source, out.Dependency = f.Source, f.Dependency
+	out.IngestLagBaseline = f.IngestLagBaseline
+	out.PredicateFingerprint = f.PredicateFingerprint
 	out.TargetID, out.Instance, out.Backend = r.TargetID, r.Instance, r.Backend
 }
 
@@ -295,11 +330,33 @@ func findingLifecycleScopeID(scope ScanScope) string {
 	return "scope-" + hex.EncodeToString(sum[:])[:20]
 }
 
-// findingRecoveryConfirmed distinguishes a resolved finding from a finding
-// that merely disappeared because the newer scan lost evidence. Recovery
-// requires complete class-specific evidence and, where possible, a positive
-// healthy measurement for the affected entity.
-func findingRecoveryConfirmed(current *Report, previous Finding) bool {
+// findingRecovery indexes current evidence only when a recovery needs it.
+type findingRecovery struct {
+	report                   *Report
+	previousReport           *Report
+	predicates               map[string]*RuleSourceFreshness
+	previousPredicates       map[string]*RuleSourceFreshness
+	predicateSourceFreshness map[string]time.Time
+	impacts                  map[string]*SourceImpact
+	ruleFreshness            map[string]time.Time
+	lagBySource              map[string]lagRecovery
+	lagResolvedAt            map[ruleSource]time.Time
+}
+
+type ruleSource struct {
+	ruleID string
+	source string
+}
+
+type lagRecovery struct {
+	measurement *IngestLagHealth
+	rules       map[string]time.Time
+}
+
+// confirmed requires class-specific evidence for the affected entity in the
+// current report. A finding can disappear when its inputs become unassessed.
+func (recovery *findingRecovery) confirmed(previous Finding) bool {
+	current := recovery.report
 	switch previous.Class {
 	case FindingProducerStale, FindingSummaryPipeline:
 		return monitoringRecoveryConfirmed(current, previous)
@@ -311,21 +368,22 @@ func findingRecoveryConfirmed(current *Report, previous Finding) bool {
 		case ReasonDisconnected:
 			return ruleHasAuthoritativeResolved(current, previous.RuleID)
 		case ReasonStarved:
-			return starvedRecoveryConfirmed(current, previous.RuleID)
+			return recovery.starvedConfirmed(previous)
 		case ReasonSourcePlanIncompatible:
 			return ruleHasAuthoritativeResolved(current, previous.RuleID)
 		default:
 			return false
 		}
 	case FindingImpaired:
+		if previous.Reason == ReasonLagBlindWindow {
+			return recovery.ingestLagConfirmed(previous)
+		}
 		if ruleInputUncertain(current, previous.RuleID) {
 			return false
 		}
 		switch previous.Reason {
 		case ReasonMissingFields:
 			return requiredFieldRecoveryConfirmed(current, previous)
-		case ReasonLagBlindWindow:
-			return ingestLagRecoveryConfirmed(current, previous)
 		case ReasonSourcePlanIncompatible:
 			return incompatibleSourceRecoveryConfirmed(current, previous)
 		default:
@@ -420,31 +478,118 @@ func ruleHasAuthoritativeResolved(r *Report, ruleID string) bool {
 	return false
 }
 
-func starvedRecoveryConfirmed(r *Report, ruleID string) bool {
-	for _, source := range r.SourceImpacts {
-		for _, rule := range source.Detections {
-			if rule.RuleID != ruleID {
+func (recovery *findingRecovery) starvedConfirmed(previous Finding) bool {
+	if previous.LastSeen.IsZero() {
+		return false
+	}
+	if recovery.ruleFreshness == nil {
+		recovery.ruleFreshness = make(map[string]time.Time)
+		recovery.predicates = recovery.report.indexRulePredicates()
+		if recovery.previousReport != nil {
+			recovery.previousPredicates = recovery.previousReport.indexRulePredicates()
+		}
+		recovery.predicateSourceFreshness = make(map[string]time.Time, len(recovery.predicates))
+		for source := range recovery.report.recoverySourceImpacts {
+			eventTime := recovery.freshClockObservation(source, backend.FreshnessEventTime)
+			ingestionTime := recovery.freshClockObservation(source, backend.FreshnessIngestionTime)
+			fallbackTime := recovery.freshClockObservation(source, backend.FreshnessIngestionFallback)
+			if eventTime.IsZero() && ingestionTime.IsZero() && fallbackTime.IsZero() {
 				continue
 			}
-			for _, observation := range source.Freshness {
-				if observation.Basis == rule.Basis && observation.Status == backend.EvidenceAssessed && observation.FreshnessStatus == "ok" {
-					return true
+			for _, consumer := range source.Detections {
+				if !consumerCanRecover(consumer) {
+					continue
+				}
+				var observed time.Time
+				switch consumer.Clock() {
+				case backend.FreshnessEventTime:
+					observed = eventTime
+				case backend.FreshnessIngestionTime:
+					observed = ingestionTime
+				case backend.FreshnessIngestionFallback:
+					observed = fallbackTime
+				}
+				if observed.After(recovery.ruleFreshness[consumer.RuleID]) {
+					recovery.ruleFreshness[consumer.RuleID] = observed
+				}
+				predicate := recovery.predicates[consumer.RuleID]
+				if predicate != nil && predicate.Source == source.Source && predicateFreshnessClock(predicate.Method) == consumer.Clock() &&
+					observed.After(recovery.predicateSourceFreshness[consumer.RuleID]) {
+					recovery.predicateSourceFreshness[consumer.RuleID] = observed
 				}
 			}
 		}
 	}
-	var resolvedSources []string
-	for _, resolution := range r.InputResolutions {
-		if logicalInputResolutionRuleID(resolution) == ruleID && !resolution.Diagnostic && resolution.Status == backend.ResolutionResolved {
-			resolvedSources = append(resolvedSources, resolution.ResolvedSources...)
+	predicate, isFiltered := recovery.predicates[previous.RuleID]
+	if previous.PredicateFingerprint == "" {
+		// Legacy reports can identify a filtered rule without identifying the
+		// slice. Either report's filtered evidence precludes table-only proof.
+		_, wasFiltered := recovery.previousPredicates[previous.RuleID]
+		return !isFiltered && !wasFiltered && recovery.ruleFreshness[previous.RuleID].After(previous.LastSeen)
+	}
+	return predicate != nil && predicate.PredicateFingerprint == previous.PredicateFingerprint &&
+		(previous.BackendObjectID == "" || predicate.BackendObjectID == "" || predicate.BackendObjectID == previous.BackendObjectID) &&
+		recovery.predicateSourceFreshness[previous.RuleID].After(previous.LastSeen) &&
+		predicate.Status == backend.EvidenceAssessed && predicate.FreshnessStatus == "ok" && !predicate.ExpectedDowntime &&
+		predicate.ObservedAt.After(previous.LastSeen) && !predicate.ObservedAt.After(recovery.report.GeneratedAt) &&
+		predicate.LastEvent != nil && predicate.LastEvent.After(previous.LastSeen) &&
+		!predicate.LastEvent.After(recovery.report.GeneratedAt) &&
+		!predicate.LastEvent.After(predicate.ObservedAt.Add(backend.FreshnessClockSkew))
+}
+
+// A nil value records a known filtered input without one unambiguous sample.
+func (r *Report) indexRulePredicates() map[string]*RuleSourceFreshness {
+	out := make(map[string]*RuleSourceFreshness, len(r.RuleSourceFreshness))
+	for i := range r.RuleSourceFreshness {
+		item := &r.RuleSourceFreshness[i]
+		if _, found := out[item.RuleID]; found {
+			out[item.RuleID] = nil
+		} else {
+			out[item.RuleID] = item
 		}
 	}
-	for _, source := range resolvedSources {
-		if sourceHealthStatus(r, source) == "ok" {
-			return true
+	for _, impact := range r.SourceImpacts {
+		for _, consumer := range impact.Detections {
+			if _, sampled := out[consumer.RuleID]; consumer.FilteredInput && !sampled {
+				out[consumer.RuleID] = nil
+			}
 		}
 	}
-	return false
+	for _, input := range r.ScopedRuleInputs {
+		for _, consumer := range input.Consumers {
+			if _, sampled := out[consumer.RuleID]; consumer.FilteredInput && !sampled {
+				out[consumer.RuleID] = nil
+			}
+		}
+	}
+	return out
+}
+
+const (
+	predicateEventTimeMethod     = "bounded-predicate-max-event-time"
+	predicateIngestionTimeMethod = "bounded-predicate-max-ingestion-time"
+)
+
+func predicateFreshnessMethod(clock backend.FreshnessBasis) string {
+	switch clock {
+	case backend.FreshnessEventTime:
+		return predicateEventTimeMethod
+	case backend.FreshnessIngestionTime:
+		return predicateIngestionTimeMethod
+	default:
+		return ""
+	}
+}
+
+func predicateFreshnessClock(method string) backend.FreshnessBasis {
+	switch method {
+	case predicateEventTimeMethod:
+		return backend.FreshnessEventTime
+	case predicateIngestionTimeMethod:
+		return backend.FreshnessIngestionTime
+	default:
+		return backend.FreshnessUnsupported
+	}
 }
 
 func incompatibleSourceRecoveryConfirmed(r *Report, previous Finding) bool {
@@ -492,16 +637,150 @@ func requiredFieldRecoveryConfirmed(r *Report, previous Finding) bool {
 	return foundRule && foundSource
 }
 
-func ingestLagRecoveryConfirmed(r *Report, previous Finding) bool {
-	if !assessmentSupportsRecovery(r, AssessmentIngestLag) {
+func (recovery *findingRecovery) ingestLagConfirmed(previous Finding) bool {
+	baseline := previous.IngestLagBaseline
+	if previous.RuleID == "" || previous.Source == "" || previous.LastSeen.IsZero() ||
+		baseline == nil || baseline.SampleCount <= 0 || baseline.WindowSeconds <= 0 ||
+		!nonnegativeFinite(baseline.WindowSeconds) || baseline.MarginSeconds == nil || !nonnegativeFinite(*baseline.MarginSeconds) {
 		return false
 	}
-	for _, source := range r.Sources {
-		if source.Name == previous.Source && source.IngestLag != nil {
-			return source.IngestLag.Status == backend.EvidenceAssessed
+	if recovery.impacts == nil {
+		recovery.indexLagEvidence()
+	}
+	proof, found := recovery.lagBySource[previous.Source]
+	if !found {
+		proof = recovery.sourceLagRecovery(recovery.impacts[previous.Source])
+		recovery.lagBySource[previous.Source] = proof
+	}
+	lag := proof.measurement
+	// Twenty pairs are enough to distinguish a nearest-rank p95 from the
+	// maximum. For smaller baselines, require at least the old sample size.
+	return lag != nil && lag.WindowSeconds == baseline.WindowSeconds &&
+		lag.SampleCount >= min(20, baseline.SampleCount) && lag.P95Seconds <= *baseline.MarginSeconds &&
+		proof.rules[previous.RuleID].After(previous.LastSeen)
+}
+
+func (recovery *findingRecovery) indexLagEvidence() {
+	r := recovery.report
+	recovery.impacts = make(map[string]*SourceImpact, len(r.SourceImpacts)+len(r.ScopedRuleInputs))
+	recovery.lagBySource = make(map[string]lagRecovery)
+	recovery.lagResolvedAt = make(map[ruleSource]time.Time)
+	// An incomplete aggregate can cover unrelated rules and sources. The
+	// positive proof below is specific to the finding's rule and source.
+	for _, assessment := range r.Assessments {
+		if (assessment.Name == AssessmentSourceResolution || assessment.Name == AssessmentIngestLag) &&
+			assessment.Status != backend.EvidenceAssessed && assessment.Status != backend.EvidenceIncomplete {
+			return
 		}
 	}
-	return false
+	for source := range r.recoverySourceImpacts {
+		if _, duplicate := recovery.impacts[source.Source]; duplicate {
+			recovery.impacts[source.Source] = nil
+		} else {
+			recovery.impacts[source.Source] = source
+		}
+	}
+	uncertain := make(map[string]bool, len(r.UnmappedRules)+len(r.RemoteRules))
+	for _, rules := range [][]RuleRef{r.UnmappedRules, r.RemoteRules} {
+		for _, rule := range rules {
+			uncertain[logicalDetectionRuleID(rule.ID, rule.RuleID)] = true
+		}
+	}
+	for _, resolution := range r.InputResolutions {
+		switch resolution.Status {
+		case backend.ResolutionResolved, backend.ResolutionEmpty, backend.ResolutionIncompatible:
+		default:
+			uncertain[logicalInputResolutionRuleID(resolution)] = true
+		}
+	}
+	for _, resolution := range r.InputResolutions {
+		ruleID := logicalInputResolutionRuleID(resolution)
+		if resolution.Diagnostic || resolution.Status != backend.ResolutionResolved || uncertain[ruleID] ||
+			resolution.ObservedAt.IsZero() || resolution.ObservedAt.After(r.GeneratedAt) {
+			continue
+		}
+		for _, source := range resolution.ResolvedSources {
+			key := ruleSource{ruleID, source}
+			if resolution.ObservedAt.After(recovery.lagResolvedAt[key]) {
+				recovery.lagResolvedAt[key] = resolution.ObservedAt
+			}
+		}
+	}
+}
+
+func (recovery *findingRecovery) sourceLagRecovery(source *SourceImpact) lagRecovery {
+	if source == nil || !validLagMeasurement(source.IngestLag, recovery.report.GeneratedAt) {
+		return lagRecovery{}
+	}
+	lag := source.IngestLag
+	observedAt := recovery.freshClockObservation(source, backend.FreshnessEventTime)
+	if observedAt.IsZero() {
+		return lagRecovery{}
+	}
+	// All observations supporting a recovery must postdate the finding.
+	if lag.ObservedAt.Before(observedAt) {
+		observedAt = *lag.ObservedAt
+	}
+	proof := lagRecovery{measurement: lag, rules: make(map[string]time.Time)}
+	for _, consumer := range source.Detections {
+		var provedAt time.Time
+		resolvedAt := recovery.lagResolvedAt[ruleSource{consumer.RuleID, source.Source}]
+		if margin, ok := lagConsumerMargin(consumer); ok && lag.P95Seconds <= margin && !resolvedAt.IsZero() {
+			provedAt = resolvedAt
+			if observedAt.Before(provedAt) {
+				provedAt = observedAt
+			}
+		}
+		if _, duplicate := proof.rules[consumer.RuleID]; duplicate {
+			provedAt = time.Time{}
+		}
+		proof.rules[consumer.RuleID] = provedAt
+	}
+	return proof
+}
+
+func validLagMeasurement(lag *IngestLagHealth, generatedAt time.Time) bool {
+	return lag != nil && lag.Status == backend.EvidenceAssessed && lag.SampleCount > 0 &&
+		lag.WindowSeconds > 0 && nonnegativeFinite(lag.WindowSeconds) &&
+		lag.ObservedAt != nil && !lag.ObservedAt.IsZero() && !lag.ObservedAt.After(generatedAt) &&
+		nonnegativeFinite(lag.P95Seconds)
+}
+
+func nonnegativeFinite(value float64) bool {
+	return value >= 0 && !math.IsInf(value, 0)
+}
+
+func lagConsumerMargin(consumer SourceConsumer) (float64, bool) {
+	if !consumerCanRecover(consumer) || consumer.Clock() != backend.FreshnessEventTime || consumer.IngestLagMarginSeconds == nil {
+		return 0, false
+	}
+	margin := *consumer.IngestLagMarginSeconds
+	return margin, nonnegativeFinite(margin)
+}
+
+func consumerCanRecover(consumer SourceConsumer) bool {
+	return consumer.RuleID != "" && (consumer.Status == "consumes_source" || consumer.Status == "impaired")
+}
+
+func (recovery *findingRecovery) freshClockObservation(source *SourceImpact, basis backend.FreshnessBasis) time.Time {
+	var latest time.Time
+	for _, observation := range source.Freshness {
+		if observation.Clock() != basis || observation.Status != backend.EvidenceAssessed || observation.FreshnessStatus != "ok" ||
+			observation.ExpectedDowntime || observation.LastEvent == nil || observation.LastEvent.IsZero() ||
+			observation.ObservedAt.After(recovery.report.GeneratedAt) || observation.LastEvent.After(recovery.report.GeneratedAt) ||
+			observation.LastEvent.After(observation.ObservedAt.Add(backend.FreshnessClockSkew)) {
+			continue
+		}
+		// Older reports could label inventory timestamps using the first
+		// consumer's clock. Inventory alone cannot establish ingestion time.
+		if basis != backend.FreshnessEventTime && observation.Method == "source-inventory" {
+			continue
+		}
+		if observation.ObservedAt.After(latest) {
+			latest = observation.ObservedAt
+		}
+	}
+	return latest
 }
 
 func sourceHealthStatus(r *Report, name string) string {
@@ -528,5 +807,6 @@ func findingFromState(id string, in state.FindingState) Finding {
 		BackendObjectID: in.BackendObjectID, RuleName: in.RuleName, Severity: in.Severity,
 		Source: in.Source, Dependency: in.Dependency, FirstSeen: in.FirstSeen,
 		LastSeen: in.LastSeen, Occurrences: in.Occurrences,
+		IngestLagBaseline: in.IngestLagBaseline, PredicateFingerprint: in.PredicateFingerprint,
 	}
 }
