@@ -549,10 +549,21 @@ and producer checks are outside its scope.
 
 <!-- {% raw %} -->
 
-The deadair Action checks one Elastic, OpenSearch, or Sentinel instance. Use the CLI for fleets.
-The Action uploads a JSON report and writes findings and counts to the job summary.
+Use the official [`alephnull-sh/deadair-action`](https://github.com/alephnull-sh/deadair-action)
+repository for pull request checks and scheduled coverage scans. It installs a pinned,
+SHA-256-verified `deadair` release binary (eliminating Go compilation on CI runners), supports
+`changed-only: true` PR rule selection and `exclude-paths`, renders Go-native Job Summaries and
+line-accurate annotations, and exposes structured outputs (`outcome`, `dead-count`,
+`impaired-count`, `gated-findings`, `report-path`, `sarif-path`).
+
+> The legacy root Action in this repository (`alephnull-sh/deadair@v1.0.0`) remains available for
+> existing pinned workflows, but new setups should use `alephnull-sh/deadair-action`.
+
+The Action checks one Elastic, OpenSearch, or Sentinel instance per step (use the CLI for fleets).
 `candidate-rule` takes a file, a directory, or one path per line. Pass Elastic or OpenSearch
-connection details through repository or environment secrets.
+connection details through repository or environment secrets. In production workflows, pin
+`alephnull-sh/deadair-action` to a full 40-character commit SHA from its
+[GitHub Releases](https://github.com/alephnull-sh/deadair-action/releases).
 
 ```yaml
 permissions:
@@ -560,18 +571,20 @@ permissions:
 
 steps:
   - name: Check out detection rules
-    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
+      fetch-depth: 0
       persist-credentials: false
   - name: Check candidate coverage
-    uses: alephnull-sh/deadair@v1.0.0
+    uses: alephnull-sh/deadair-action@v1
     with:
       backend: elastic
-      elasticsearch-url: ${{ secrets.DEADAIR_ES_URL }}
-      kibana-url: ${{ secrets.DEADAIR_KIBANA_URL }}
+      elasticsearch-url: ${{ vars.DEADAIR_ES_URL }}
+      kibana-url: ${{ vars.DEADAIR_KIBANA_URL }}
       api-key: ${{ secrets.DEADAIR_API_KEY }}
-      candidate-rule: detections/new-rule.json
-      policy-file: deadair-policy.json
+      candidate-rule: detections/
+      changed-only: true
+      fail-on: never          # advisory first week; remove to block PRs
 ```
 
 For Sentinel on GitHub-hosted runners, use Azure OIDC before running the Action. `azure/login`
@@ -579,28 +592,30 @@ exchanges the GitHub token for an Azure CLI session. deadair's `DefaultAzureCred
 through `AzureCLICredential`. Configure authentication in that login step.
 
 ```yaml
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
 
 jobs:
   sentinel-gate:
     runs-on: ubuntu-latest
     environment: sentinel-read
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Check out detection rules
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Sign in to Azure with OIDC
-        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Check Sentinel candidate coverage
-        uses: alephnull-sh/deadair@v1.0.0
+        uses: alephnull-sh/deadair-action@v1
         env:
           AZURE_TOKEN_CREDENTIALS: AzureCLICredential
         with:
@@ -608,8 +623,9 @@ jobs:
           azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           azure-resource-group: ${{ vars.AZURE_RESOURCE_GROUP }}
           sentinel-workspace: ${{ vars.AZURE_SENTINEL_WORKSPACE }}
-          candidate-rule: detections/new-rule.yaml
-          policy-file: deadair-policy.json
+          candidate-rule: detections/
+          changed-only: true
+          fail-on: never          # advisory first week; remove to block PRs
 ```
 
 Match the Entra federated credential's subject to the protected `sentinel-read` GitHub
@@ -629,14 +645,18 @@ and remote mappings in a protected base branch or restricted runner path, or req
 review. These files decide which findings block the PR and which workspaces the runner can query
 with its Azure identity.
 
-Exit `2` or a missing JSON report always fails the step. Use `fail-on-findings: "false"` to
-collect a baseline while allowing exit `1`. The Action redacts terminal, JSON, and SARIF output
-by default. Review who can see logs and artifacts before setting `redact-report: "false"`.
-Use `redact-key-file` to keep pseudonyms stable across runs. State files contain raw data.
-Give each matrix or repeated upload a distinct `artifact-name`, such as `deadair-report-${{ strategy.job-index }}`.
+Exit `2`, incomplete evidence, or a missing JSON report always fails the step. Use `fail-on: never`
+in `alephnull-sh/deadair-action` to run in advisory mode while allowing exit `1` findings without
+blocking merges. The Action redacts terminal, JSON, and SARIF output by default (`redact-report:
+"true"`), while `disclose-candidate-paths: "true"` independently controls whether workspace-relative
+`file:line` locations appear in PR summaries, annotations, and SARIF. Review who can see logs and
+artifacts before setting `redact-report: "false"`. Use `redact-key-file` to keep pseudonyms stable
+across runs. State files contain raw data. Give each matrix or repeated upload a distinct
+`artifact-name`, such as `deadair-report-${{ strategy.job-index }}`.
 
 Use `--sarif-out FILE` or the Action's `sarif-out` input to generate SARIF 2.1.0 for GitHub Code
-Scanning. Unredacted candidate findings point to their rule files. Redacted SARIF omits local paths.
+Scanning. See [`alephnull-sh/deadair-action`](https://github.com/alephnull-sh/deadair-action) for
+full inputs, outputs, SARIF upload, and self-hosted runner examples.
 
 <!-- {% endraw %} -->
 
