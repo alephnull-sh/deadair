@@ -90,24 +90,42 @@ func TestTerminalRankedLiveAndSaved(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	var saved report.Report
-	if err := json.Unmarshal(data, &saved); err != nil {
-		t.Fatal(err)
-	}
+	var stderr bytes.Buffer
 	plain.Reset()
-	printTerminalOverview(&plain, &saved, path, instance)
+	if code := Run([]string{"inspect", "--instance", instance, "--", path}, &plain, &stderr); code != report.ExitHealthy {
+		t.Fatalf("inspect saved overview: exit %d, stderr %s", code, &stderr)
+	}
 	checkTerminalDiffText(t, plain.String(), "[ FAIL ]", "logs-02", "logs-01", "logs-aux · no recent events",
 		"Recovered gateway-west · last event 1m ago", `deadair inspect --instance "Lab east" --source logs-09 -- "-ranked scan.json"`)
 	if strings.Contains(plain.String(), "other inputs") {
 		t.Errorf("saved overview still truncated the ranked inputs:\n%s", &plain)
 	}
-	var stderr bytes.Buffer
 	plain.Reset()
 	args := []string{"inspect", "--instance", instance, "--source", "logs-01", "--", path}
 	if got := Run(args, &plain, &stderr); got != report.ExitHealthy {
 		t.Fatalf("inspect an input hidden on the live screen: exit %d, stderr %s", got, &stderr)
 	}
 	checkTerminalDiffText(t, plain.String(), "logs-01")
+}
+
+func TestPlainRankedOverviewKeepsLongSourceWhole(t *testing.T) {
+	t.Setenv("COLUMNS", "36")
+	name := "logs-" + strings.Repeat("x", 145)
+	r := &report.Report{
+		Backend:       "elastic",
+		Scope:         report.ScanScope{Mode: "installed"},
+		Summary:       report.Summary{EnabledRules: 2, DeadDetections: 2, Sources: 1},
+		SourceImpacts: []report.SourceImpact{{Source: name, Status: "empty"}},
+		DeadDetections: []report.DeadDetection{
+			{RuleID: "first", Reason: report.ReasonStarved, Sources: []string{name}},
+			{RuleID: "second", Reason: report.ReasonStarved, Sources: []string{name}},
+		},
+	}
+	var out bytes.Buffer
+	if !printSummary(&out, r, "scan.json", false) {
+		t.Fatal("plain live overview omitted the source command")
+	}
+	checkTerminalDiffText(t, out.String(), "2 rules "+name+" · Empty", "deadair inspect --source "+name+" scan.json")
 }
 
 func TestTerminalRankedFallsBackForPolicy(t *testing.T) {
@@ -139,6 +157,14 @@ func TestTerminalRankedFallsBackForPolicy(t *testing.T) {
 			rows, _ := rankedInputs(r)
 			if (len(rows) > 0) != tc.ranked {
 				t.Errorf("rankedInputs returned %d rows, want ranked mode = %t", len(rows), tc.ranked)
+			}
+			if !tc.ranked {
+				var out, plain bytes.Buffer
+				hinted := printSummary(&out, r, "scan.json", false)
+				printPlainSummary(&plain, r)
+				if hinted || out.String() != plain.String() {
+					t.Fatalf("ineligible live report changed its plain summary:\n%s", &out)
+				}
 			}
 		})
 	}

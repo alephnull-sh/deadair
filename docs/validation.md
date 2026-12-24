@@ -63,6 +63,12 @@ confirmed freshness recovery for the first host. Updating the mapping and reinde
 second host to 20 of 20. The OpenSearch source dependency came from a seeded inventory fixture.
 Detector execution was outside the capture.
 
+On both search pairs, [`suggest`](usage.md#draft-a-feed-policy) gave a host that reported
+every 30 minutes a 90-minute limit. It skipped sparse hosts and a single document with
+13 timestamps. Scanning the draft flagged the stale host and passed the gate. After a
+data stream rolled over, the scan found the newest matching event in the older index.
+The Sentinel draft tests used mocked Azure responses.
+
 The development build's saved before and after reports can be inspected and compared offline.
 [Synthetic lab examples](examples/README.md).
 
@@ -75,7 +81,8 @@ Sentinel used synthetic authentication and an in-memory HTTP transport. The comp
 terminal layout and offline inspection at 56, 80, and 120 columns.
 
 In one 500-rule Elastic case, a stale Sysmon stream accounted for 200 of 235 dead rules. The
-ranked view put that stream first, and the saved report let readers expand all 200 consumers.
+ranked view put that stream first on screen and in a pipe. Piping `inspect --source`
+printed all 200 readers, one per line.
 Production query latency, API limits, cloud costs, and coverage need evidence from the live
 deployment. [Large scan example](examples/README.md#one-source-behind-200-failures).
 

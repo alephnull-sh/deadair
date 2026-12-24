@@ -13,6 +13,7 @@ coverage.out
 /before.json
 /after.json
 /scan.json
+/feeds.draft.json
 /sample-report.json
 deadair-report*.json
 *.report.json

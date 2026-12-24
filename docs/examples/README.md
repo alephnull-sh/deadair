@@ -27,7 +27,7 @@ The newest Sysmon event was 2 hours and 16 minutes old. The longest measured del
 across 24 earlier events was just 11 seconds. Those records arrived quickly. What
 happened to the next batch?
 
-Check the Windows senders and the collector first. Use `-v` to list all 200 affected rules.
+Check the Windows senders and the collector first. Use `-v` or pipe the source view to list all 200 affected rules.
 
 ```sh
 deadair inspect -v --source logs-windows.sysmon_operational-use1 scale/scan.json
@@ -54,6 +54,9 @@ so you can compare them with the findings. A scan doesn't export raw events.
 | OpenSearch 3.10.0 | [Sample events](opensearch/events.json) · [Policy](opensearch/policy.json) | [Before](opensearch/before.json) · [After](opensearch/after.json) | [Video](../assets/opensearch-sysmon.mp4) · [Cast](../assets/opensearch-sysmon.cast) |
 
 ## Two firewalls share a table
+
+[Open the Sentinel report](sentinel/report.html#producers-heading) to compare London's event
+and arrival times and see how often Dublin sent a `SourceIP`.
 
 ```sh
 deadair inspect sentinel/before.json
@@ -121,6 +124,8 @@ Neither exercise establishes whether a detection would generate an alert.
 
 From the repository root on Unix, run `make verify-examples` to compare the checked-in
 terminal recordings with the current build. This needs Go, Make and Python 3.8 or later.
+The check also reports the size of the scale examples. Reuse `scale/scan.json` for new
+views of the same incident.
 
 To update the screenshots, MP4s and asciinema casts, put
 [agg](https://github.com/asciinema/agg) and FFmpeg with libx264 on `PATH` and run `make record-examples`.
@@ -128,6 +133,14 @@ The [script](record.py) replays `inspect` and `diff` in an 80-column terminal.
 The 500-rule video starts with the original `scan` capture. The script checks its counts
 against the report and records the follow-up command with the current build. Only the
 prompts and typing times are staged.
+
+To rebuild the Sentinel HTML report from the saved scan, run this from the repository root.
+
+```sh
+DEADAIR_UPDATE_SENTINEL_HTML=1 go test ./internal/report -run '^TestSentinelExampleHTML$' -count=1
+```
+
+The regular Go tests check that the HTML matches the current renderer.
 
 ## Earlier Elastic scan
 

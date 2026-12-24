@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/alephnull-sh/deadair/releases/latest"><strong>Download deadair</strong></a> ·
-  <a href="https://alephnull-sh.github.io/deadair/examples/sample-report.html">Open a sample report</a> ·
+  <a href="https://alephnull-sh.github.io/deadair/examples/sentinel/report.html#producers-heading">Open a sample report</a> ·
   <a href="#connect-a-siem">Connect a SIEM</a>
 </p>
 
@@ -72,9 +72,9 @@ Use the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) to che
 build provenance before running it. Substitute the filename and tag you downloaded.
 
 ```sh
-gh attestation verify deadair_v0.10.0_linux-amd64 -R alephnull-sh/deadair \
+gh attestation verify deadair_v1.0.0_linux-amd64 -R alephnull-sh/deadair \
   --signer-workflow alephnull-sh/deadair/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.10.0
+  --source-ref refs/tags/v1.0.0
 ```
 
 </details>
@@ -89,7 +89,7 @@ deadair inspect scan.json
 deadair inspect --source logs-windows.sysmon_operational-use1 scan.json
 ```
 
-The source view shows four rules in a terminal. Add `-v` to list all 200.
+The terminal shows four rules. Add `-v` or pipe the source view to list all 200.
 
 ## How it works
 
@@ -104,7 +104,8 @@ sending hour-old records. Only London missed its [15-minute target](docs/usage.m
 [Replay the repair](docs/examples/README.md) · [Watch the recording](docs/assets/sentinel-firewalls.mp4) · [See sample events](docs/examples/sentinel/events.json)
 
 [Copy the Sentinel policy](docs/examples/sentinel/feed-policy.json) to watch one of your own
-firewalls. Set the device name, time limit, owner and runbook URL.
+firewalls. Set the device name, time limit, owner and runbook URL. You can also
+[draft a policy from the senders in your logs](docs/usage.md#draft-a-feed-policy).
 
 ## Findings
 

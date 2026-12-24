@@ -172,12 +172,7 @@ func printSavedOverview(w io.Writer, r *report.Report) {
 	printInvestigationSummary(w, r)
 	printSentinelSignals(w, r, 5)
 	if inputs := append(r.VisibleUnmappedRules(), r.RemoteRules...); len(inputs) > 0 {
-		visualHeading(w, toneWarning, "Unassessed inputs", len(inputs))
-		for _, rule := range inputs[:min(len(inputs), 5)] {
-			name := firstNonEmpty(rule.Name, firstNonEmpty(rule.RuleID, rule.ID))
-			detail := firstNonEmpty(rule.Detail, firstNonEmpty(string(rule.AssessmentStatus), "remote dependency"))
-			printParagraph(w, "  ", name+" · "+detail)
-		}
+		printUnassessedInputs(w, inputs, 5)
 	}
 	if len(r.DeadDetections) > 0 {
 		visualHeading(w, toneFailure, "Cannot fire", len(r.DeadDetections))
@@ -190,6 +185,15 @@ func printSavedOverview(w io.Writer, r *report.Report) {
 	}
 	fmt.Fprintf(w, "\n%s · %s\n", countLabel(len(r.SourceImpacts), "source", "sources"), countLabel(len(r.Producers), "expected feed", "expected feeds"))
 	fmt.Fprintln(w, "Details · --producer ID, --source NAME, --rule NAME or --all")
+}
+
+func printUnassessedInputs(w io.Writer, inputs []report.RuleRef, limit int) {
+	visualHeading(w, toneWarning, "Unassessed inputs", len(inputs))
+	for _, rule := range inputs[:min(len(inputs), limit)] {
+		name := firstNonEmpty(rule.Name, firstNonEmpty(rule.RuleID, rule.ID))
+		detail := firstNonEmpty(rule.Detail, firstNonEmpty(string(rule.AssessmentStatus), "remote dependency"))
+		printParagraph(w, "  ", name+" · "+detail)
+	}
 }
 
 // The overview and comparison tables share the same units and missing data labels.

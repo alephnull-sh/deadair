@@ -320,11 +320,11 @@ func (e *statusError) Error() string {
 // doARM permits only GET. doLogs permits only POST to the query endpoint.
 // Keeping this split makes the adapter's read-only boundary reviewable.
 func (c *Client) doARM(ctx context.Context, target string, out any) error {
-	return c.doJSON(ctx, http.MethodGet, target, armScope, nil, out)
+	return c.doJSON(ctx, http.MethodGet, target, armScope, nil, out, 0)
 }
 
 func (c *Client) doLogs(ctx context.Context, target string, body []byte, out any) error {
-	return c.doJSON(ctx, http.MethodPost, target, logsScope, body, out)
+	return c.doJSON(ctx, http.MethodPost, target, logsScope, body, out, 0)
 }
 
 func (c *Client) accessToken(ctx context.Context, scope string) (azcore.AccessToken, error) {
@@ -374,7 +374,7 @@ func (c *Client) accessToken(ctx context.Context, scope string) (azcore.AccessTo
 	return token, err
 }
 
-func (c *Client) doJSON(ctx context.Context, method, target, scope string, body []byte, out any) error {
+func (c *Client) doJSON(ctx context.Context, method, target, scope string, body []byte, out any, maxResponseBytes int64) error {
 	if c.Credential == nil {
 		return errors.New("Azure credential is not configured")
 	}
@@ -408,6 +408,27 @@ func (c *Client) doJSON(ctx context.Context, method, target, scope string, body 
 			if out == nil {
 				resp.Body.Close()
 				return nil
+			}
+			if maxResponseBytes > 0 {
+				if resp.StatusCode != http.StatusOK {
+					resp.Body.Close()
+					return &logsEvidenceError{
+						status: backend.EvidenceIncomplete,
+						detail: "Log Analytics returned an incomplete HTTP response",
+					}
+				}
+				data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+				resp.Body.Close()
+				if err != nil {
+					return err
+				}
+				if int64(len(data)) > maxResponseBytes {
+					return &logsEvidenceError{
+						status: backend.EvidenceIncomplete,
+						detail: "Log Analytics response exceeded the response size limit",
+					}
+				}
+				return json.Unmarshal(data, out)
 			}
 			err = json.NewDecoder(resp.Body).Decode(out)
 			resp.Body.Close()
@@ -2735,7 +2756,8 @@ func aggregateResolutionFailure(outcomes []sentinelSelectorOutcome) (backend.Res
 }
 
 type logsQueryRequest struct {
-	Query string `json:"query"`
+	Query    string `json:"query"`
+	Timespan string `json:"timespan,omitempty"`
 }
 
 type logsMetadataResponse struct {
@@ -2861,11 +2883,15 @@ func (c *Client) queryLogsForSource(ctx context.Context, query string, expected 
 }
 
 func (c *Client) queryLogsResponse(ctx context.Context, query string) (logsQueryResponse, error) {
+	return c.queryLogsRequest(ctx, logsQueryRequest{Query: query}, 0)
+}
+
+func (c *Client) queryLogsRequest(ctx context.Context, request logsQueryRequest, maxResponseBytes int64) (logsQueryResponse, error) {
 	workspaceID, err := c.workspaceID(ctx)
 	if err != nil {
 		return logsQueryResponse{}, err
 	}
-	body, err := json.Marshal(logsQueryRequest{Query: query})
+	body, err := json.Marshal(request)
 	if err != nil {
 		return logsQueryResponse{}, err
 	}
@@ -2877,7 +2903,7 @@ func (c *Client) queryLogsResponse(ctx context.Context, query string) (logsQuery
 	}
 	target := c.logsEndpoint() + "/v1/workspaces/" + url.PathEscape(workspaceID) + "/query"
 	var response logsQueryResponse
-	if err := c.doLogs(ctx, target, body, &response); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, target, logsScope, body, &response, maxResponseBytes); err != nil {
 		return logsQueryResponse{}, err
 	}
 	return response, nil

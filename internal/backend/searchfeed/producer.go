@@ -57,12 +57,18 @@ func Validate(p backend.ProducerExpectation) error {
 
 type requester func(context.Context, string, string, io.Reader, any) error
 
-// Collect reads only the sources and identity fields operators declared.
-func Collect(ctx context.Context, do requester, producers []backend.ProducerExpectation) ([]backend.ProducerEvidence, error) {
-	return collect(ctx, do, producers, readIndexMappings)
+// A client keeps the engine's mapping and aggregation choices together.
+type client struct {
+	do         requester
+	openSearch bool
 }
 
-func collect(ctx context.Context, do requester, producers []backend.ProducerExpectation, readMappings mappingReader) ([]backend.ProducerEvidence, error) {
+// Collect reads only the sources and identity fields operators declared.
+func Collect(ctx context.Context, do requester, producers []backend.ProducerExpectation) ([]backend.ProducerEvidence, error) {
+	return client{do: do}.collect(ctx, producers)
+}
+
+func (c client) collect(ctx context.Context, producers []backend.ProducerExpectation) ([]backend.ProducerEvidence, error) {
 	if len(producers) > backend.MaxProducerQueries {
 		return nil, fmt.Errorf("at most %d producer searches may be reserved", backend.MaxProducerQueries)
 	}
@@ -89,11 +95,11 @@ func collect(ctx context.Context, do requester, producers []backend.ProducerExpe
 		}
 		src, ok := targets[p.Source]
 		if !ok {
-			src = resolve(ctx, do, p.Source)
+			src = resolve(ctx, c.do, p.Source)
 			targets[p.Source] = src
 		}
 		out[i] = backend.ProducerEvidence{
-			ID: p.ID, Source: p.Source, Freshness: measureFreshness(ctx, do, src, p, &budget, readMappings),
+			ID: p.ID, Source: p.Source, Freshness: c.measureFreshness(ctx, src, p, &budget),
 		}
 	}
 	for i, p := range producers {
@@ -113,7 +119,7 @@ func collect(ctx context.Context, do requester, producers []backend.ProducerExpe
 		case budget == 0:
 			presence.Detail = "producer search budget exhausted"
 		default:
-			presence = measurePresence(ctx, do, targets[p.Source], p, primary.ObservedAt, &budget, readMappings)
+			presence = c.measurePresence(ctx, targets[p.Source], p, primary.ObservedAt, &budget)
 		}
 		out[i].FieldPresence = &presence
 	}
@@ -132,7 +138,7 @@ func collect(ctx context.Context, do requester, producers []backend.ProducerExpe
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			checked = recheckDataStream(ctx, do, src)
+			checked = recheckDataStream(ctx, c.do, src)
 			checkedStreams[evidence.Source] = checked
 		}
 		if checked.status == backend.EvidenceAssessed {
@@ -148,7 +154,7 @@ func collect(ctx context.Context, do requester, producers []backend.ProducerExpe
 	return out, ctx.Err()
 }
 
-func measureFreshness(ctx context.Context, do requester, src target, p backend.ProducerExpectation, budget *int, readMappings mappingReader) backend.FreshnessEvidence {
+func (c client) measureFreshness(ctx context.Context, src target, p backend.ProducerExpectation, budget *int) backend.FreshnessEvidence {
 	result := backend.FreshnessEvidence{
 		Method: "producer_max_timestamp", Window: freshnessWindow, ObservedAt: observationTime(),
 	}
@@ -158,13 +164,13 @@ func measureFreshness(ctx context.Context, do requester, src target, p backend.P
 	}
 	fields := identityFields(p.Match)
 	fields = append(fields, clockField)
-	if status, detail := schema(ctx, do, src, fields, p.Match, readMappings); status != backend.EvidenceAssessed {
+	if status, detail := c.schema(ctx, src, fields, mappingChecks{identity: p.Match}); status != backend.EvidenceAssessed {
 		result.Status, result.Detail = status, detail
 		return result
 	}
 	result.ObservedAt = observationTime()
 	agg := map[string]any{"latest": map[string]any{"max": map[string]string{"field": clockField}}}
-	out, status := search(ctx, do, p, result.ObservedAt.Add(-freshnessWindow), result.ObservedAt.Add(backend.FreshnessClockSkew), agg, budget)
+	out, status := c.search(ctx, p, result.ObservedAt.Add(-freshnessWindow), result.ObservedAt.Add(backend.FreshnessClockSkew), agg, budget)
 	result.Status = status
 	if status != backend.EvidenceAssessed {
 		result.Detail = "producer freshness search did not return complete results"
@@ -188,10 +194,10 @@ func measureFreshness(ctx context.Context, do requester, src target, p backend.P
 	return result
 }
 
-func measurePresence(ctx context.Context, do requester, src target, p backend.ProducerExpectation, observedAt time.Time, budget *int, readMappings mappingReader) backend.FieldPresenceEvidence {
+func (c client) measurePresence(ctx context.Context, src target, p backend.ProducerExpectation, observedAt time.Time, budget *int) backend.FieldPresenceEvidence {
 	result := backend.FieldPresenceEvidence{Method: "indexed", ObservedAt: observedAt}
 	field := p.FieldPresence.Field
-	if status, detail := schema(ctx, do, src, []string{field}, nil, readMappings); status != backend.EvidenceAssessed {
+	if status, detail := c.schema(ctx, src, []string{field}, mappingChecks{}); status != backend.EvidenceAssessed {
 		result.Status, result.Detail = status, detail
 		return result
 	}
@@ -203,7 +209,7 @@ func measurePresence(ctx context.Context, do requester, src target, p backend.Pr
 			},
 		},
 	}
-	out, status := search(ctx, do, p, observedAt.Add(-p.MaxStale), observedAt, agg, budget)
+	out, status := c.search(ctx, p, observedAt.Add(-p.MaxStale), observedAt, agg, budget)
 	result.Status = status
 	if status != backend.EvidenceAssessed {
 		result.Detail = "producer field presence search did not return complete results"
@@ -234,10 +240,18 @@ func identityFields(match map[string]string) []string {
 	return fields
 }
 
+type searchCompletion struct {
+	TimedOut *bool       `json:"timed_out"`
+	Shards   *shardCount `json:"_shards"`
+}
+
+func (s searchCompletion) complete() bool {
+	return s.TimedOut != nil && !*s.TimedOut && s.Shards.complete()
+}
+
 type searchResult struct {
-	TimedOut        *bool       `json:"timed_out"`
-	TerminatedEarly bool        `json:"terminated_early"`
-	Shards          *shardCount `json:"_shards"`
+	searchCompletion
+	TerminatedEarly bool `json:"terminated_early"`
 	Aggregations    struct {
 		Latest struct {
 			Value json.RawMessage `json:"value"`
@@ -263,29 +277,23 @@ func (s *shardCount) complete() bool {
 	return s != nil && s.Total > 0 && s.Successful == s.Total && s.Failed != nil && *s.Failed == 0
 }
 
-func search(ctx context.Context, do requester, p backend.ProducerExpectation, start, end time.Time, agg map[string]any, budget *int) (searchResult, backend.EvidenceStatus) {
+func (c client) search(ctx context.Context, p backend.ProducerExpectation, start, end time.Time, agg map[string]any, budget *int) (searchResult, backend.EvidenceStatus) {
 	var out searchResult
 	filters := make([]map[string]any, 0, len(p.Match)+1)
-	filters = append(filters, map[string]any{"range": map[string]any{clockField: map[string]string{
-		"gte": start.Format(dateLayout), "lte": end.Format(dateLayout),
-		"format": "strict_date_optional_time_nanos",
-	}}})
+	filters = append(filters, timestampRange(start, end, "lte"))
 	for _, field := range identityFields(p.Match) {
 		filters = append(filters, map[string]any{"term": map[string]string{field: p.Match[field]}})
 	}
-	body, err := json.Marshal(map[string]any{
-		"size": 0, "_source": false, "track_total_hits": true, "timeout": "8s",
-		"query": map[string]any{"bool": map[string]any{"filter": filters}}, "aggs": agg,
-	})
+	body, err := c.aggregateBody(filters, agg)
 	if err != nil {
 		return out, backend.EvidenceIncomplete
 	}
-	path := "/" + p.Source + "/_search?" + targetOptions + "&allow_partial_search_results=false&filter_path=timed_out,terminated_early,_shards,aggregations,hits.total"
+	path := aggregatePath(p.Source, "aggregations,hits.total")
 	*budget = *budget - 1
-	if err := request(ctx, do, http.MethodPost, path, bytes.NewReader(body), &out); err != nil {
+	if err := request(ctx, c.do, http.MethodPost, path, bytes.NewReader(body), &out); err != nil {
 		return out, backend.EvidenceUnavailable
 	}
-	if out.TimedOut == nil || *out.TimedOut || out.TerminatedEarly || !out.Shards.complete() {
+	if !out.complete() || out.TerminatedEarly {
 		return out, backend.EvidenceIncomplete
 	}
 	var hits struct {
@@ -299,6 +307,32 @@ func search(ctx context.Context, do requester, p backend.ProducerExpectation, st
 	}
 	out.totalHits = *hits.Total.Value
 	return out, backend.EvidenceAssessed
+}
+
+func timestampRange(start, end time.Time, upperBound string) map[string]any {
+	return map[string]any{"range": map[string]any{clockField: map[string]string{
+		"gte": start.Format(dateLayout), upperBound: end.Format(dateLayout),
+		"format": "strict_date_optional_time_nanos",
+	}}}
+}
+
+func (c client) aggregateBody(filters []map[string]any, agg map[string]any) ([]byte, error) {
+	body := map[string]any{
+		"size": 0, "_source": false, "track_total_hits": true, "timeout": "8s",
+		"query": map[string]any{"bool": map[string]any{"filter": filters}}, "aggs": agg,
+	}
+	if c.openSearch {
+		// On OpenSearch 3.10 a shard fully inside the window can use a
+		// hit-count shortcut that sets terminated_early. A match-all post
+		// filter forces exact counting without changing any aggregation.
+		body["post_filter"] = map[string]any{"match_all": map[string]any{}}
+	}
+	return json.Marshal(body)
+}
+
+func aggregatePath(source, fields string) string {
+	return "/" + source + "/_search?" + targetOptions +
+		"&allow_partial_search_results=false&filter_path=timed_out,terminated_early,_shards," + fields
 }
 
 func request(ctx context.Context, do requester, method, path string, body io.Reader, out any) error {

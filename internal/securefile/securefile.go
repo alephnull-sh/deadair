@@ -14,6 +14,16 @@ import (
 // created with 0600 permissions on POSIX, so an existing 0644 mode is never
 // inherited there. Windows relies on the destination directory's ACL.
 func Write(path string, data []byte) error {
+	return write(path, data, true)
+}
+
+// Create publishes a complete new file and fails if the destination exists.
+// The temporary file and destination must be on a filesystem that supports hard links.
+func Create(path string, data []byte) error {
+	return write(path, data, false)
+}
+
+func write(path string, data []byte, replace bool) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".deadair-*")
 	if err != nil {
@@ -39,6 +49,10 @@ func Write(path string, data []byte) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing temporary file: %w", err)
+	}
+	if !replace {
+		// Link cannot overwrite an existing file, even if it appeared while writing.
+		return os.Link(tmpPath, path)
 	}
 	if err := replaceFile(tmpPath, path); err != nil {
 		return fmt.Errorf("replacing destination: %w", err)

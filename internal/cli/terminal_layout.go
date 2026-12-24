@@ -16,6 +16,7 @@ type terminalView struct {
 	w      io.Writer
 	width  int
 	colors bool
+	plain  bool
 }
 
 func newTerminalView(w io.Writer) terminalView {
@@ -31,6 +32,17 @@ func newTerminalView(w io.Writer) terminalView {
 	}
 	// Leave the last column free to avoid a terminal's automatic line wrap.
 	return terminalView{w: w, width: min(96, max(1, columns-1)), colors: supportsColor(w)}
+}
+
+// Summary views share the same evidence on screen and in logs. Keep names,
+// paths and commands on one line in pipes, even if COLUMNS is very small.
+func newSummaryView(w io.Writer) terminalView {
+	v := newTerminalView(w)
+	if !interactiveOutput(w) {
+		v.width = max(v.width, 78)
+		v.plain = true
+	}
+	return v
 }
 
 func (v terminalView) header(label, ansi, title, right string) {
@@ -67,6 +79,10 @@ func (v terminalView) section(title, right string) {
 
 func (v terminalView) heading(left, ansi, right string) {
 	left, right, ansi = terminalText(left), terminalText(right), terminalStyle(ansi)
+	if v.plain {
+		v.pair(left, terminalColumns(left), right)
+		return
+	}
 	lines := terminalWrap(left, v.width)
 	for _, line := range lines[:len(lines)-1] {
 		fmt.Fprintln(v.w, applyColor(v.colors, ansi, line))
@@ -108,7 +124,7 @@ func (v terminalView) inspectHint(cmd string) {
 
 func (v terminalView) item(label, value, style string) {
 	label, value, style = terminalText(label), terminalText(value), terminalStyle(style)
-	command := strings.HasPrefix(value, "deadair ") || strings.HasPrefix(value, "./deadair ")
+	keepWhole := v.plain || strings.HasPrefix(value, "deadair ") || strings.HasPrefix(value, "./deadair ")
 	indent, first := 0, ""
 	if label != "" {
 		labelWidth := terminalColumns(label)
@@ -116,7 +132,7 @@ func (v terminalView) item(label, value, style string) {
 		indent = padding + max(12, labelWidth) + 2
 
 		widest := 0
-		if command {
+		if keepWhole {
 			widest = terminalColumns(value)
 		} else {
 			for _, word := range strings.Fields(value) {
@@ -139,7 +155,7 @@ func (v terminalView) item(label, value, style string) {
 	}
 
 	lines := []string{value}
-	if !command {
+	if !keepWhole {
 		lines = terminalWrap(value, v.width-indent)
 	}
 	for _, line := range lines {

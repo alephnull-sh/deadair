@@ -162,9 +162,11 @@ func TestScanSavedReportHint(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("DEADAIR_API_KEY", "testkey")
 	t.Setenv("DEADAIR_REDACT_KEY_FILE", "")
-	for _, mode := range []string{"human", "json", "redacted", "no-file"} {
+	t.Setenv("COLUMNS", "80")
+	for _, mode := range []string{"human", "json", "redacted", "no-file", "verbose"} {
 		t.Run(mode, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "saved-report.json")
+			t.Chdir(t.TempDir())
+			const path = "saved-report.json"
 			args := []string{"scan", "--es-url", srv.URL, "--kibana-url", srv.URL}
 			if mode != "no-file" {
 				args = append(args, "--json-out", path)
@@ -173,21 +175,42 @@ func TestScanSavedReportHint(t *testing.T) {
 				args = append(args, "--json")
 			} else if mode == "redacted" {
 				args = append(args, "--redact")
+			} else if mode == "verbose" {
+				args = append(args, "--verbose")
 			}
 			var out, errors bytes.Buffer
 			if code := cli.Run(args, &out, &errors); code != report.ExitFindings {
 				t.Fatalf("exit %d: %s", code, errors.String())
 			}
-			if mode == "human" {
-				if !strings.Contains(out.String(), path) {
-					t.Fatal("saved report filename missing")
+			text := strings.Join(strings.Fields(out.String()), " ")
+			ranked := mode == "human" || mode == "no-file"
+			if strings.Contains(text, "2 of 4 rules can't fire") != ranked || strings.Contains(text, "\x1b[") {
+				t.Fatalf("unexpected live overview for %s:\n%s", mode, &out)
+			}
+			if ranked {
+				lead := strings.Index(text, "1 winlogbeat-2026.07")
+				if lead < 0 || strings.Index(text, "1 netflow-*") <= lead {
+					t.Fatalf("live overview did not rank tied inputs by severity:\n%s", &out)
+				}
+			}
+			switch mode {
+			case "human":
+				if strings.Count(text, "deadair inspect --source winlogbeat-2026.07 "+path) != 1 ||
+					strings.Contains(text, "Saved JSON:") {
+					t.Fatalf("missing or duplicate saved report command:\n%s", &out)
 				}
 				var inspectOut bytes.Buffer
-				if code := cli.Run([]string{"inspect", "--", path}, &inspectOut, &errors); code != 0 {
+				if code := cli.Run([]string{"inspect", "--", path}, &inspectOut, &errors); code != report.ExitHealthy {
 					t.Fatalf("suggested inspection failed: %d, %s", code, errors.String())
 				}
-			} else if strings.Contains(out.String(), "Inspect:") || strings.Contains(out.String(), "Saved JSON:") {
-				t.Fatal("unexpected saved report hint")
+			case "verbose":
+				if !strings.Contains(text, "Winlog suspicious logon") || !strings.Contains(text, "Legacy netflow rule") {
+					t.Fatalf("verbose scan omitted rule detail:\n%s", &out)
+				}
+			default:
+				if strings.Contains(text, "deadair inspect") || strings.Contains(text, "Saved JSON:") {
+					t.Fatalf("unexpected saved report hint:\n%s", &out)
+				}
 			}
 			if mode == "json" && !json.Valid(out.Bytes()) {
 				t.Fatal("human text in JSON output")

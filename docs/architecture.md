@@ -117,6 +117,12 @@ events.
 
 ### Expected feeds
 
+[`suggest`](usage.md#draft-a-feed-policy) runs separately from a scan. It requests one
+day of event-time activity for one identity field. The backend returns occupied five-minute
+intervals for up to 20 values and one extra value to flag truncation. deadair validates
+the draft with the same policy and selector checks as `scan`. Sampling writes no scan
+state and establishes no rule dependency.
+
 Installed scans measure each declared identity separately from source-wide health. The primary
 clock drives `producer-stale` findings and recovery. Freshness queries look back 24 hours, so an
 empty observation describes that window. Add `producer-stale` to the policy's gate classes to
@@ -195,6 +201,7 @@ required input checks are incomplete.
 | `setup` | print least-privilege credential setup for a backend |
 | `check` | verify connectivity, required privileges, and optional capabilities |
 | `scan` | produce a terminal, JSON, HTML, or SARIF report |
+| `suggest` | preview feed identities and limits or save a new policy draft |
 | `inspect` | read source, producer, or rule evidence from a saved JSON report without contacting the SIEM |
 | `scan --rule` | evaluate candidate rule files or directories without installing them |
 | `diff` | compare two reports and fail on regressions |
@@ -251,8 +258,9 @@ unrecognized major versions. Feature coverage varies by backend and test path.
 - Disposable Elastic and OpenSearch integration tests provision the documented scoped read-only
   roles and assert representative writes are rejected. The Sentinel conformance lab uses its own
   workspace-scoped reader and separate write-denial probes.
-- JSON, HTML, SARIF, and state files atomically replace their destination with a `0600` file on
-  POSIX systems.
+- JSON, HTML and SARIF reports and state files atomically replace their destination with a `0600`
+  file on POSIX systems. A draft policy contains literal identity values. `suggest --policy-out`
+  creates it with the same permissions and never replaces an existing file.
 - `--redact` replaces tenant, source, rule, pattern, field, producer, owner, dependency, lineage,
   provenance, workspace, watchlist, template, and package identifiers with HMAC-SHA256 pseudonyms.
   It removes producer runbook URLs. Reports omit producer match values and validated dependency

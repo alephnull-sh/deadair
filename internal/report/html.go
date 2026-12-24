@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alephnull-sh/deadair/internal/backend"
 	"github.com/alephnull-sh/deadair/internal/securefile"
 )
 
@@ -244,6 +245,41 @@ func htmlAgo(value *time.Time, now time.Time) string {
 	return fmt.Sprintf("%dd ago", int(d/(24*time.Hour)))
 }
 
+func htmlFeedClock(o SourceObservation) string {
+	switch o.Clock() {
+	case backend.FreshnessEventTime:
+		return "Last event"
+	case backend.FreshnessIngestionTime:
+		return "Last arrival"
+	case backend.FreshnessIngestionFallback:
+		return "Last matching timestamp"
+	case backend.FreshnessUnsupported:
+		return "Timestamp override"
+	default:
+		return "Freshness"
+	}
+}
+
+func htmlFeedAge(o SourceObservation) string {
+	switch {
+	case o.Status != "" && o.Status != backend.EvidenceAssessed:
+		return htmlHumanLabel(string(o.Status))
+	case o.Status == "" || o.FreshnessStatus == "" || o.FreshnessStatus == "unknown":
+		return "Unverified"
+	case o.AgeLowerBound || o.FreshnessStatus == "empty":
+		if window := max(o.AgeSeconds, o.WindowSeconds); window > 0 {
+			return "No match in " + FormatDuration(window)
+		}
+		return "No match observed"
+	case o.AgeSeconds == 0 && (o.LastEvent == nil || o.LastEvent.IsZero()):
+		return "No usable timestamp"
+	case o.AgeSeconds < 0:
+		return "Unverified"
+	default:
+		return FormatDuration(o.AgeSeconds) + " before scan"
+	}
+}
+
 func htmlPredicateState(item RuleSourceFreshness) string {
 	switch item.FreshnessStatus {
 	case "stale":
@@ -394,6 +430,8 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 	"human":                htmlHumanLabel,
 	"time":                 htmlTime,
 	"ago":                  htmlAgo,
+	"feedClock":            htmlFeedClock,
+	"feedAge":              htmlFeedAge,
 	"predicateState":       htmlPredicateState,
 	"predicateAction":      htmlPredicateAction,
 	"summaryState":         htmlSummaryState,
@@ -679,6 +717,8 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
     .evidence-panel[open] > summary::after { content: "−"; }
     .evidence-body { padding: 0 0 20px; border-top: 1px solid var(--line); }
     .evidence-body h3 { margin-top: 24px; }
+    .feed-evidence { padding-top: 12px; }
+    .feed-evidence p { margin: 0 0 6px; }
     .row-detail summary {
       width: fit-content;
       color: var(--ink);
@@ -756,7 +796,7 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
     {{if or .Scope.Include .Scope.Exclude}}<p class="policy-note">Source filters limit this list. Rule checks can use inputs outside it.</p>{{end}}
     <nav class="report-nav" aria-label="Report sections">
       {{if or .DeadDetections .ImpairedDetections .PartialInputCoverage $unmappedRules .RemoteRules $freshnessWarnings $summaryWarnings $sourceFindings}}<a href="#attention-heading">Findings</a>{{end}}
-      {{if .Producers}}<a href="#producers-heading">Producers</a>{{end}}
+      {{if .Producers}}<a href="#producers-heading">Feeds</a>{{end}}
       <a href="#sources-heading">Sources</a>
       <a href="#evidence-heading">Evidence</a>
     </nav>
@@ -891,16 +931,19 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 
   {{if .Producers}}
   <section aria-labelledby="producers-heading">
-    <div class="section-heading"><h2 id="producers-heading">Expected producers</h2><span class="count">{{len .Producers}} configured</span></div>
+    <div class="section-heading"><h2 id="producers-heading">Expected feeds</h2><span class="count">{{len .Producers}} configured</span></div>
     {{range .ProducerInvestigations}}
     <details class="evidence-panel" {{if .NeedsReview}}open{{end}}>
       <summary class="detail-summary"><span>{{.ID}} · {{.Source}}</span><span>{{with .FieldPresence}}<span class="badge status-{{if eq .Verdict "within_threshold"}}ok{{else}}unknown{{end}}">{{.FieldStatus}}</span> {{end}}<span class="badge status-{{if .Observation.ExpectedDowntime}}maintenance{{else}}{{.Observation.FreshnessStatus}}{{end}}">Freshness · {{human .Observation.FreshnessStatus}}{{if .Observation.ExpectedDowntime}} · maintenance{{end}}</span></span></summary>
       <div class="evidence-body">
-        {{if .Explanation}}<p><strong>{{.Explanation}}</strong></p>{{end}}
-        <p>Expected at least once every {{duration .MaxStaleSeconds}} by {{human .Observation.Basis}}. {{if .Observation.LastEvent}}Last observed {{time .Observation.LastEvent}}.{{else if .Observation.AgeLowerBound}}No match in the measured {{duration .Observation.WindowSeconds}}.{{else}}No usable timestamp was returned.{{end}}</p>
-        {{with .Comparison}}<p>Comparison only · {{human .Basis}} · {{human .FreshnessStatus}}{{if .LastEvent}} · {{time .LastEvent}}{{else if .AgeLowerBound}} · no match in {{duration .WindowSeconds}}{{else if .Detail}} · {{.Detail}}{{end}}</p>{{end}}
-        {{with .Table}}<p>Whole source · {{human .Basis}} · {{human .FreshnessStatus}}{{if .LastEvent}} · {{time .LastEvent}}{{end}}</p>{{end}}
-        {{with .FieldPresence}}<p><strong>Advisory</strong> · {{.FieldSummary}}{{if .Detail}} {{.Detail}}{{end}}</p>{{end}}
+        <div class="feed-evidence">
+          <p><strong>{{feedClock .Observation}}</strong> · {{feedAge .Observation}}{{if gt .MaxStaleSeconds 0.0}} · {{duration .MaxStaleSeconds}} limit{{end}}{{template "feed-timestamp" .Observation}}</p>
+          {{with .FieldPresence}}<p><strong>Field coverage (advisory)</strong> · {{.FieldSummary}}{{if .Detail}} {{.Detail}}{{end}}</p>{{end}}
+          {{with .Comparison}}<p><strong>{{feedClock .}}</strong> · {{feedAge .}}{{template "feed-state" .}} · comparison only{{template "feed-timestamp" .}}{{with .Detail}} · {{.}}{{end}}</p>{{end}}
+          {{with .Table}}<p><strong>Whole source</strong> · {{feedClock .}} · {{feedAge .}}{{template "feed-state" .}}{{template "feed-timestamp" .}}</p>{{end}}
+          {{if .Explanation}}<p>{{.Explanation}}</p>{{end}}
+          {{if .Check}}<p><strong>Next check</strong> · {{.Check}}</p>{{end}}
+        </div>
         {{with .Recovery}}<p>Recovery confirmed · <code>{{.ID}}</code></p>{{end}}
         {{with .Finding}}<p>{{if .Suppressed}}Suppressed{{else if and .Accepted (eq .Accepted.Status "active")}}Accepted{{else if .Gates}}Gated{{else}}Observed{{end}} · <code>{{.ID}}</code></p>{{end}}
         {{if .Owner}}<p>Owner: {{.Owner}}{{if .Runbook}} · <a href="{{.Runbook}}" rel="noreferrer">Runbook</a>{{end}}</p>{{else}}{{if .Runbook}}<p><a href="{{.Runbook}}" rel="noreferrer">Runbook</a></p>{{end}}{{end}}
@@ -909,7 +952,6 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
         <ul>{{range .ConfirmedDetections}}<li><span class="badge severity-{{.Severity}}">{{.Severity}}</span> {{if .URL}}<a href="{{.URL}}" rel="noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{end}}</ul>
         {{else}}<p>No detection filter was proved to require this producer.</p>{{end}}
         {{if .OtherTableConsumers}}<details><summary>{{count (len .OtherTableConsumers) "other detection reads this source" "other detections read this source"}}</summary><p>These rules may use different feeds.</p><ul>{{range .OtherTableConsumers}}<li>{{.Name}}</li>{{end}}</ul></details>{{end}}
-        {{if .Check}}<p class="action">{{.Check}}</p>{{end}}
         {{if .Observation.Detail}}<p class="count">{{.Observation.Detail}}</p>{{end}}
       </div>
     </details>
@@ -1169,6 +1211,18 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 </main>
 </body>
 </html>
+{{define "feed-state" -}}
+  {{- if eq .Status "assessed" -}}
+    {{- if eq .FreshnessStatus "ok"}} · current{{else if eq .FreshnessStatus "stale"}} · stale{{end -}}
+  {{- end -}}
+{{- end -}}
+{{- define "feed-timestamp" -}}
+  {{- if eq .Status "assessed" -}}
+    {{- with .LastEvent -}}
+      {{- if not .IsZero}} · <time datetime="{{.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{time .}}</time>{{end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 `))
 
 // WriteHTML writes a static HTML report to path with 0600 permissions on POSIX.

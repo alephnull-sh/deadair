@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func TestElasticProducerPolicy(t *testing.T) {
 		"index":[%q],"interval":"5m","from":"now-6m","enabled":true
 	}`, producerRuleID, producerIndex), http.StatusOK)
 	t.Setenv("DEADAIR_API_KEY", provision(t))
-	testProducerPolicy(t, esURL, asAdmin, "--backend", "elastic", "--es-url", esURL, "--kibana-url", kbURL)
+	testProducerPolicy(t, esURL, asAdmin, []string{"--kibana-url", kbURL}, "--backend", "elastic", "--es-url", esURL)
 }
 
 func TestOpenSearchProducerPolicy(t *testing.T) {
@@ -52,10 +53,10 @@ func TestOpenSearchProducerPolicy(t *testing.T) {
 	t.Setenv("DEADAIR_API_KEY", "")
 	t.Setenv("DEADAIR_OPENSEARCH_API_KEY", "")
 	t.Setenv("DEADAIR_OPENSEARCH_PASSWORD", openSearchReadPass)
-	testProducerPolicy(t, openSearchURL, asOpenSearchAdmin, "--backend", "opensearch", "--opensearch-url", openSearchURL, "--opensearch-username", openSearchReadUser)
+	testProducerPolicy(t, openSearchURL, asOpenSearchAdmin, nil, "--backend", "opensearch", "--opensearch-url", openSearchURL, "--opensearch-username", openSearchReadUser)
 }
 
-func testProducerPolicy(t *testing.T, baseURL string, asFixtureAdmin func(*http.Request), connectionFlags ...string) {
+func testProducerPolicy(t *testing.T, baseURL string, asFixtureAdmin func(*http.Request), scanFlags []string, connectionFlags ...string) {
 	t.Helper()
 	const (
 		edgeHost       = "Edge* HQ"
@@ -122,6 +123,7 @@ func testProducerPolicy(t *testing.T, baseURL string, asFixtureAdmin func(*http.
 	}
 	t.Setenv("DEADAIR_REDACT_KEY_FILE", "")
 	args := append([]string{"scan", "--json", "--policy", policyPath, "--include", producerIndex, "--max-stale", "1h"}, connectionFlags...)
+	args = append(args, scanFlags...)
 
 	before := scanProducerPolicy(t, args, report.ExitFindings)
 	if len(before.Sources) != 1 || before.Sources[0].Name != producerIndex || before.Sources[0].Status != "ok" {
@@ -168,6 +170,65 @@ func testProducerPolicy(t *testing.T, baseURL string, asFixtureAdmin func(*http.
 	after := scanProducerPolicy(t, args, report.ExitHealthy)
 	collector = assertProducerObservation(t, after, "collector", "ok", recent)
 	assertProducerPresence(t, collector, field, "within_threshold", batchSize, batchSize)
+
+	// Thirteen occupied bins span six hours. Keep the series away from
+	// both edges of the query window so a bin rollover cannot change it.
+	const cadenceHost = "Cadence* HQ"
+	cadenceStart := time.Now().UTC().Truncate(backend.FeedBucket).Add(-12 * time.Hour)
+	var cadence [13]time.Time
+	for i := range cadence {
+		cadence[i] = cadenceStart.Add(time.Duration(i) * 30 * time.Minute)
+		putEvent(fmt.Sprintf("cadence-%d", i), cadenceHost, "cadence-agent", cadence[i], "present", http.StatusCreated)
+	}
+	// A single document with all 13 timestamps must not establish a cadence.
+	times, err := json.Marshal(cadence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureRequest(http.MethodPut, "/_doc/date-array", fmt.Sprintf(`{"@timestamp":%s,"host":{"name":"Date array"}}`, times), http.StatusCreated)
+	// The collector now spans more than six hours but has only three bins.
+	putEvent("collector-historical", collectorHost, collectorAgent, cadenceStart, "present", http.StatusCreated)
+	fixtureRequest(http.MethodPost, "/_refresh", "", http.StatusOK)
+	// An advisory stale sender must not change the healthy source's exit status.
+	obs := scanSuggestedFeed(t, producerIndex, "host.name", cadenceHost, connectionFlags, scanFlags)
+	if last := cadence[len(cadence)-1]; obs.FreshnessStatus != "stale" || !obs.LastEvent.Equal(last) {
+		t.Fatalf("suggested host observation = %+v, want stale with last event at %s", obs, last)
+	}
+}
+
+func scanSuggestedFeed(t *testing.T, source, field, value string, connectionFlags, scanFlags []string) report.SourceObservation {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "draft.json")
+	args := append([]string{"suggest", "--source", source, "--by", field, "--policy-out", path}, connectionFlags...)
+	var stdout, stderr bytes.Buffer
+	if code := cli.Run(args, &stdout, &stderr); code != report.ExitHealthy {
+		t.Fatalf("suggest exit = %d, want %d\nstderr: %s\nstdout: %s", code, report.ExitHealthy, stderr.String(), stdout.String())
+	}
+	draft, err := report.LoadPolicy(path, time.Now())
+	if err != nil {
+		t.Fatalf("parsing suggested policy: %v", err)
+	}
+	if len(draft.Producers) != 1 {
+		t.Fatalf("suggested producers = %+v, want only %q", draft.Producers, value)
+	}
+	producer := draft.Producers[0]
+	if producer.Source != source || len(producer.Match) != 1 || producer.Match[field] != value ||
+		producer.Basis != backend.FreshnessEventTime || producer.MaxStale != "90m" {
+		t.Fatalf("suggested producer = %+v, want exact %s %q on %s with event-time limit 90m", producer, field, value, source)
+	}
+	if slices.Contains(draft.GateClasses, report.FindingProducerStale) {
+		t.Errorf("suggested gate classes include %s: %v", report.FindingProducerStale, draft.GateClasses)
+	}
+	args = append([]string{"scan", "--json", "--policy", path, "--include", source, "--max-stale", "1h"}, connectionFlags...)
+	result := scanProducerPolicy(t, append(args, scanFlags...), report.ExitHealthy)
+	if len(result.Producers) != 1 || result.Producers[0].ID != producer.ID || result.Producers[0].Source != source {
+		t.Fatalf("expected suggested producer %s on %s: %+v", producer.ID, source, result.Producers)
+	}
+	obs := result.Producers[0].Observation
+	if obs.Status != backend.EvidenceAssessed || obs.Basis != backend.FreshnessEventTime || obs.LastEvent == nil {
+		t.Fatalf("suggested producer missing an assessed event time: %+v", obs)
+	}
+	return obs
 }
 
 func scanProducerPolicy(t *testing.T, args []string, wantExit int) *report.Report {

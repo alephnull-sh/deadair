@@ -142,6 +142,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="compare terminal output with the saved casts")
     args = parser.parse_args()
+    if args.check:
+        reports = list((EXAMPLES / "scale").rglob("*.json"))
+        size = sum(path.stat().st_size for path in reports)
+        print(f"Scale reports · {len(reports)} JSON · {size / 1024:.1f} KiB")
+        if size > 1024 * 1024:
+            print("Scale reports exceed 1 MiB. Check whether the existing scan can cover this example.")
     with tempfile.TemporaryDirectory() as tmp:
         for name, screens in recordings():
             content, posters, height = tape(name, screens)

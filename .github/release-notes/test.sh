@@ -15,6 +15,7 @@ if grep -Eq 'git log|--generate-notes' "$workflow"; then
 fi
 
 test -s "$notes_dir/v0.10.0.md"
+test -s "$notes_dir/v1.0.0.md"
 for notes in "$notes_dir"/v*.md; do
 	release_version=$(basename "$notes" .md)
 	grep -Fxq "# ${release_version}" "$notes"
