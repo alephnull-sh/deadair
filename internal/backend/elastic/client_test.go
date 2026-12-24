@@ -245,10 +245,10 @@ func TestFutureDataStreamMaximumFallsBackToBoundedSearch(t *testing.T) {
 			t.Errorf("missing future bound: %s", body)
 		}
 		if strings.Contains(r.URL.Path, "only-future") {
-			fmt.Fprint(w, `{"aggregations":{"latest":{"value":null}}}`)
+			fmt.Fprint(w, `{"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0},"aggregations":{"latest":{"value":null}}}`)
 			return
 		}
-		fmt.Fprintf(w, `{"aggregations":{"latest":{"value":%d}}}`, now.Add(-48*time.Hour).UnixMilli())
+		fmt.Fprintf(w, `{"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0},"aggregations":{"latest":{"value":%d}}}`, now.Add(-48*time.Hour).UnixMilli())
 	}))
 	defer server.Close()
 	client := &Client{ESURL: server.URL, HTTP: server.Client(), Concurrency: 1}
@@ -834,7 +834,7 @@ func TestSources(t *testing.T) {
 		if r.Method != http.MethodPost {
 			t.Errorf("freshness fallback used %s, want POST", r.Method)
 		}
-		fmt.Fprintf(w, `{"aggregations":{"latest":{"value":%d}}}`, plainTS.UnixMilli())
+		fmt.Fprintf(w, `{"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0},"aggregations":{"latest":{"value":%d}}}`, plainTS.UnixMilli())
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()

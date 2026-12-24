@@ -17,7 +17,7 @@ MSSP_LAB_METRICS_ADDR ?= 127.0.0.1:19317
 SCAN_LAB_OUT ?= integration/scan-lab-out
 SCAN_LAB_OUT_ABS := $(if $(filter /%,$(SCAN_LAB_OUT)),$(SCAN_LAB_OUT),$(CURDIR)/$(SCAN_LAB_OUT))
 
-.PHONY: build static-build test race vet fmt check tidy-check validate vuln release integration elastic-integration integration-up integration-test integration-down opensearch-integration opensearch-integration-up opensearch-integration-test opensearch-integration-down record-scan-lab record-sentinel-lab mssp-lab mssp-lab-up mssp-lab-run mssp-lab-down
+.PHONY: build static-build test race vet fmt check tidy-check validate vuln release integration elastic-integration integration-up integration-test integration-down opensearch-integration opensearch-integration-up opensearch-integration-test opensearch-integration-down record-examples verify-examples record-scan-lab record-sentinel-lab mssp-lab mssp-lab-up mssp-lab-run mssp-lab-down
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/$(BIN) ./cmd/deadair
@@ -104,6 +104,12 @@ fleet-integration:
 	$(COMPOSE) down -v
 
 integration: elastic-integration opensearch-integration fleet-integration
+
+record-examples: build
+	python3 docs/examples/record.py
+
+verify-examples: build
+	python3 docs/examples/record.py --check
 
 record-scan-lab: build
 	@status=0; \

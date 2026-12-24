@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/alephnull-sh/deadair/internal/backend"
+	"github.com/alephnull-sh/deadair/internal/backend/searchcatalog"
 )
 
 const defaultConcurrency = 4
@@ -149,24 +150,37 @@ type ruleJSON struct {
 	RequiredFields []struct {
 		Name string `json:"name"`
 	} `json:"required_fields"`
-	TimestampOverride string `json:"timestamp_override"`
+	TimestampOverride                 string `json:"timestamp_override"`
+	TimestampOverrideFallbackDisabled bool   `json:"timestamp_override_fallback_disabled"`
 }
 
 func (d ruleJSON) toRule() backend.Rule {
 	r := backend.Rule{
-		ID:              d.RuleID,
-		BackendObjectID: d.ID,
-		Name:            d.Name,
-		Enabled:         d.Enabled,
-		Severity:        strings.ToLower(d.Severity),
-		RiskScore:       d.RiskScore,
-		RuleType:        d.Type,
-		DataViewID:      d.DataViewID,
-		Patterns:        d.Index,
-		Lookback:        backend.ParseLookback(d.From),
-		Interval:        backend.ParseInterval(d.Interval),
-
+		ID:                d.RuleID,
+		BackendObjectID:   d.ID,
+		Name:              d.Name,
+		Enabled:           d.Enabled,
+		Severity:          strings.ToLower(d.Severity),
+		RiskScore:         d.RiskScore,
+		RuleType:          d.Type,
+		DataViewID:        d.DataViewID,
+		Patterns:          d.Index,
+		Lookback:          backend.ParseLookback(d.From),
+		Interval:          backend.ParseInterval(d.Interval),
 		TimestampOverride: d.TimestampOverride,
+	}
+	// A custom Elastic field can have the same spelling as a native
+	// expression in another backend. Only accept known Elastic fields.
+	switch d.TimestampOverride {
+	case "", "@timestamp":
+		r.OverrideClock = backend.FreshnessEventTime
+	case "event.ingested":
+		r.OverrideClock = backend.FreshnessIngestionFallback
+		if d.TimestampOverrideFallbackDisabled {
+			r.OverrideClock = backend.FreshnessIngestionTime
+		}
+	default:
+		r.OverrideClock = backend.FreshnessUnsupported
 	}
 	if r.ID == "" {
 		r.ID = d.ID
@@ -841,6 +855,7 @@ func sortedUnique(values []string) []string {
 }
 
 type dsStatsResponse struct {
+	Shards      searchcatalog.ShardResults `json:"_shards"`
 	DataStreams []struct {
 		Name             string `json:"data_stream"`
 		StoreSizeBytes   int64  `json:"store_size_bytes"`
@@ -858,10 +873,20 @@ type catIndex struct {
 // .ds-<stream>-<yyyy.MM.dd>-<generation>
 var backingRe = regexp.MustCompile(`^\.ds-(.+)-\d{4}\.\d{2}\.\d{2}-\d+$`)
 
-// Sources inventories data streams and plain indices with their health stats.
-// Data-stream freshness comes free from _data_stream/_stats; plain indices
-// fall back to a bounded-concurrency size-0 max(@timestamp) aggregation.
+// Sources inventories data streams and plain indices and fills their freshness.
 func (c *Client) Sources(ctx context.Context) ([]backend.Source, error) {
+	sources, err := c.SourceCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.fillFreshness(ctx, sources); err != nil {
+		return nil, err
+	}
+	return sources, nil
+}
+
+// SourceCatalog inventories source names and stats without fallback searches.
+func (c *Client) SourceCatalog(ctx context.Context) ([]backend.Source, error) {
 	var (
 		ds     dsStatsResponse
 		cats   []catIndex
@@ -891,9 +916,7 @@ func (c *Client) Sources(ctx context.Context) ([]backend.Source, error) {
 	var sources []backend.Source
 	for _, ci := range cats {
 		if m := backingRe.FindStringSubmatch(ci.Index); m != nil {
-			if n, err := strconv.ParseInt(ci.DocsCount, 10, 64); err == nil {
-				streamDocs[m[1]] += n
-			}
+			streamDocs[m[1]] = searchcatalog.AddDocCount(streamDocs[m[1]], ci.DocsCount)
 			continue
 		}
 		if strings.HasPrefix(ci.Index, ".") {
@@ -908,19 +931,27 @@ func (c *Client) Sources(ctx context.Context) ([]backend.Source, error) {
 		}
 		sources = append(sources, s)
 	}
+	// Partial data-stream stats still identify sources. Only a complete
+	// response can supply their maximum timestamp.
+	completeStats := !ds.Shards.Incomplete()
+	cutoff := time.Now().Add(backend.FreshnessClockSkew)
 	for _, d := range ds.DataStreams {
 		s := backend.Source{Name: d.Name, SizeBytes: d.StoreSizeBytes, Docs: -1}
 		if n, ok := streamDocs[d.Name]; ok {
 			s.Docs = n
 		}
-		if d.MaximumTimestamp > 0 {
-			s.LastEvent = time.UnixMilli(d.MaximumTimestamp)
+		if stamp := time.UnixMilli(d.MaximumTimestamp); completeStats && d.MaximumTimestamp > 0 && !stamp.After(cutoff) {
+			s.LastEvent = stamp
+			if s.Docs == 0 {
+				// CAT and stream stats are separate reads. The timestamp
+				// establishes event presence even if the count is unknown.
+				s.Docs = -1
+			}
 		}
 		sources = append(sources, s)
 	}
 
-	c.fillFreshness(ctx, sources)
-	return sources, nil
+	return sources, ctx.Err()
 }
 
 // fillIngestLag calculates lag from paired timestamps on the same events.
@@ -951,15 +982,20 @@ func (c *Client) fillIngestLag(ctx context.Context, sources []backend.Source) {
 			body := strings.NewReader(fmt.Sprintf(`{"size":%d,"track_total_hits":false,"_source":false,"query":{"bool":{"filter":[{"range":{"event.ingested":{"gte":"now-%dh"}}},{"exists":{"field":"event.ingested"}},{"exists":{"field":"@timestamp"}}]}},"sort":[{"event.ingested":{"order":"desc","unmapped_type":"date"}}],"fields":[{"field":"event.ingested","format":"epoch_millis"},{"field":"@timestamp","format":"epoch_millis"}]}`,
 				ingestLagSamples, int(ingestLagWindow/time.Hour)))
 			var out struct {
+				searchcatalog.SearchCompletion
 				Hits struct {
 					Hits []struct {
 						Fields map[string][]json.RawMessage `json:"fields"`
 					} `json:"hits"`
 				} `json:"hits"`
 			}
-			path := "/" + url.PathEscape(s.Name) + "/_search"
+			path := "/" + url.PathEscape(s.Name) + "/_search?allow_partial_search_results=false"
 			if err := c.do(ctx, http.MethodPost, c.ESURL, path, body, &out); err != nil {
 				s.IngestLag.Detail = "paired timestamp sample could not be read"
+				return
+			}
+			if err := out.SearchCompletion.Err(); err != nil {
+				s.IngestLag.Detail = err.Error()
 				return
 			}
 			lags := make([]time.Duration, 0, len(out.Hits.Hits))
@@ -1029,54 +1065,21 @@ func firstMillis(values []json.RawMessage) (int64, bool) {
 	return parsed.UnixMilli(), true
 }
 
-// fillFreshness resolves LastEvent for sources that lack it, with bounded
-// concurrency. Failures are tolerated: a source we cannot date reports as
-// status "unknown" rather than failing the scan.
-func (c *Client) fillFreshness(ctx context.Context, sources []backend.Source) {
-	sem := make(chan struct{}, c.concurrency())
-	var wg sync.WaitGroup
-	for i := range sources {
-		if sources[i].LastEvent.After(time.Now().Add(backend.FreshnessClockSkew)) {
-			// An unbounded data-stream maximum must not hide older valid events.
-			sources[i].LastEvent = time.Time{}
-		}
-		if !sources[i].LastEvent.IsZero() || sources[i].Docs == 0 {
-			continue
-		}
-		wg.Add(1)
-		go func(s *backend.Source) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			if ts, err := c.maxTimestamp(ctx, s.Name); err == nil {
-				s.LastEvent = ts
-			}
-		}(&sources[i])
-	}
-	wg.Wait()
+// CandidateFreshness fills LastEvent for the caller's resolved input sources.
+func (c *Client) CandidateFreshness(ctx context.Context, sources []backend.Source) error {
+	return c.fillFreshness(ctx, sources)
 }
 
-func (c *Client) maxTimestamp(ctx context.Context, index string) (time.Time, error) {
+func (c *Client) fillFreshness(ctx context.Context, sources []backend.Source) error {
+	return searchcatalog.FillFreshness(ctx, sources, c.concurrency(), c.maxTimestamp)
+}
+
+func (c *Client) maxTimestamp(ctx context.Context, index string) backend.FreshnessEvidence {
 	body := strings.NewReader(fmt.Sprintf(`{"size":0,"track_total_hits":false,"query":{"range":{"@timestamp":{"lte":"now+%ds"}}},"aggs":{"latest":{"max":{"field":"@timestamp"}}}}`, int(backend.FreshnessClockSkew/time.Second)))
-	var out struct {
-		Aggregations struct {
-			Latest struct {
-				Value *float64 `json:"value"`
-			} `json:"latest"`
-		} `json:"aggregations"`
-	}
-	path := "/" + url.PathEscape(index) + "/_search"
-	if err := c.do(ctx, http.MethodPost, c.ESURL, path, body, &out); err != nil {
-		return time.Time{}, err
-	}
-	if out.Aggregations.Latest.Value == nil {
-		return time.Time{}, nil
-	}
-	stamp := time.UnixMilli(int64(*out.Aggregations.Latest.Value))
-	if stamp.After(time.Now().Add(backend.FreshnessClockSkew)) {
-		return time.Time{}, fmt.Errorf("freshness result exceeded the clock-skew limit")
-	}
-	return stamp, nil
+	var out searchcatalog.MaxTimestampResponse
+	path := "/" + url.PathEscape(index) + "/_search?allow_partial_search_results=false"
+	err := c.do(ctx, http.MethodPost, c.ESURL, path, body, &out)
+	return out.Evidence(err)
 }
 
 type fieldCapability struct {

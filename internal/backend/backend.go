@@ -57,12 +57,10 @@ type Rule struct {
 	// RequiredFields lists field names the rule declares it needs
 	// (Elastic required_fields metadata). Empty when undeclared.
 	RequiredFields []string
-	// TimestampOverride is the field the rule's time range filters on
-	// (Elastic "timestamp_override", e.g. event.ingested). Empty means the
-	// default @timestamp. When a rule windows on ingest time, late events are
-	// caught as they arrive, so ingest lag cannot open a blind window and the
-	// lag check is suppressed.
+	// TimestampOverride preserves the native field or expression. An adapter
+	// may supply its exact semantics, including per-document fallback.
 	TimestampOverride string
+	OverrideClock     FreshnessBasis
 	// InputStatus and InputDetail preserve input-discovery failures that occur
 	// while inventorying rules. Patterns remains available for callers that
 	// use the legacy client-side matcher.
@@ -316,8 +314,30 @@ type FreshnessBasis string
 const (
 	FreshnessEventTime     FreshnessBasis = "event_time"
 	FreshnessIngestionTime FreshnessBasis = "ingestion_time"
-	FreshnessMixed         FreshnessBasis = "mixed"
+	// FreshnessIngestionFallback is an internal key for event.ingested with
+	// per-document @timestamp fallback. Reports carry the fallback separately.
+	FreshnessIngestionFallback FreshnessBasis = "ingestion_time_with_event_fallback"
+	FreshnessUnsupported       FreshnessBasis = "unsupported_override"
+	FreshnessMixed             FreshnessBasis = "mixed"
 )
+
+// Clock distinguishes plans that use the same source but select events on
+// different timestamps. Never replace an unknown override with @timestamp.
+func (r Rule) Clock() FreshnessBasis {
+	if r.OverrideClock != "" {
+		return r.OverrideClock
+	}
+	switch r.TimestampOverride {
+	case "", "@timestamp":
+		return FreshnessEventTime
+	case "event.ingested":
+		return FreshnessIngestionFallback
+	case "ingestion_time()":
+		return FreshnessIngestionTime
+	default:
+		return FreshnessUnsupported
+	}
+}
 
 // FreshnessRequest carries the timing model of enabled rules that consume one
 // concrete source. Window is the effective stale threshold after source policy.
@@ -334,6 +354,9 @@ type PredicateFreshnessSelector struct {
 	Source     string
 	Expression string
 	Fields     []string
+	// ProducerOnly permits dependency proof for an explicitly configured
+	// producer while excluding the selector from routine rule freshness queries.
+	ProducerOnly bool
 }
 
 // RulePredicateFreshnessRequest asks for one rule/source slice using the same

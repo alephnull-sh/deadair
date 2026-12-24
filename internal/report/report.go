@@ -6,8 +6,11 @@
 package report
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -84,6 +87,7 @@ type Report struct {
 	Policy                *PolicySummary            `json:"policy,omitempty"`
 	RequiredFieldEvidence []RequiredFieldAssessment `json:"required_field_evidence,omitempty"`
 	SourceImpacts         []SourceImpact            `json:"source_impacts,omitempty"`
+	ScopedRuleInputs      []ScopedRuleInput         `json:"scoped_rule_inputs,omitempty"`
 	Producers             []ProducerHealth          `json:"producers,omitempty"`
 }
 
@@ -151,21 +155,22 @@ type SourceLineage struct {
 // RuleSourceFreshness is the report form of one rule/source slice observation.
 // Predicate literal values and backend query text are deliberately omitted.
 type RuleSourceFreshness struct {
-	RuleID           string                 `json:"rule_id"`
-	BackendObjectID  string                 `json:"backend_object_id,omitempty"`
-	RuleName         string                 `json:"rule_name,omitempty"`
-	Source           string                 `json:"source"`
-	Fields           []string               `json:"fields,omitempty"`
-	Status           backend.EvidenceStatus `json:"status"`
-	Method           string                 `json:"method,omitempty"`
-	ObservedAt       time.Time              `json:"observed_at"`
-	WindowSeconds    float64                `json:"window_seconds,omitempty"`
-	LastEvent        *time.Time             `json:"last_event,omitempty"`
-	FreshnessStatus  string                 `json:"freshness_status"`
-	AgeSeconds       float64                `json:"age_seconds,omitempty"`
-	AgeLowerBound    bool                   `json:"age_lower_bound,omitempty"`
-	ExpectedDowntime bool                   `json:"expected_downtime,omitempty"`
-	Detail           string                 `json:"detail,omitempty"`
+	PredicateFingerprint string                 `json:"predicate_fingerprint,omitempty"`
+	RuleID               string                 `json:"rule_id"`
+	BackendObjectID      string                 `json:"backend_object_id,omitempty"`
+	RuleName             string                 `json:"rule_name,omitempty"`
+	Source               string                 `json:"source"`
+	Fields               []string               `json:"fields,omitempty"`
+	Status               backend.EvidenceStatus `json:"status"`
+	Method               string                 `json:"method,omitempty"`
+	ObservedAt           time.Time              `json:"observed_at"`
+	WindowSeconds        float64                `json:"window_seconds,omitempty"`
+	LastEvent            *time.Time             `json:"last_event,omitempty"`
+	FreshnessStatus      string                 `json:"freshness_status"`
+	AgeSeconds           float64                `json:"age_seconds,omitempty"`
+	AgeLowerBound        bool                   `json:"age_lower_bound,omitempty"`
+	ExpectedDowntime     bool                   `json:"expected_downtime,omitempty"`
+	Detail               string                 `json:"detail,omitempty"`
 }
 
 // SummaryRuleRun is the report form of the latest bounded completed runtime observation
@@ -684,9 +689,17 @@ func Build(backendName string, g *graph.Graph, check health.Check) *Report {
 // BuildWithOptions assembles the report from the dependency graph and L1
 // health signals.
 func BuildWithOptions(backendName string, g *graph.Graph, opts BuildOptions) *Report {
+	// Use one instant for ages, maintenance and finding history. A rule
+	// and its source must agree even at a freshness window boundary.
+	now := time.Now
+	if opts.Check.Now != nil {
+		now = opts.Check.Now
+	}
+	at := now().UTC()
+	opts.Check.Now = func() time.Time { return at }
 	r := &Report{
 		SchemaVersion:    ReportSchemaVersion,
-		GeneratedAt:      time.Now().UTC(),
+		GeneratedAt:      at,
 		Producer:         producer(opts.ProducerVersion),
 		Backend:          backendName,
 		BackendMetadata:  backendMetadata(backendName, opts.BackendObservedVersion),
@@ -732,14 +745,17 @@ func BuildWithOptions(backendName string, g *graph.Graph, opts BuildOptions) *Re
 	r.DependencyEvidence = buildDependencyEvidence(g.Rules, r.InputResolutions, opts.DependencyEvidence)
 	r.RuleProvenance = buildRuleProvenance(g.Rules, opts.ProvenanceEvidence, r.GeneratedAt)
 	r.SourceLineage = buildSourceLineage(opts.LineageEvidence)
-	r.RuleSourceFreshness = buildRuleSourceFreshness(g.Rules, opts.PredicateFreshnessEvidence, opts.Check, opts.Policy)
+	predicates := r.rulePredicates(g)
+	r.RuleSourceFreshness = buildRuleSourceFreshness(g.Rules, predicates, opts.PredicateFreshnessEvidence, opts.Check, opts.Policy)
 	r.SummaryRuleRuns = buildSummaryRuleRuns(opts.SummaryRuleRunEvidence)
-	maintenanceNow := r.GeneratedAt
-	if opts.Check.Now != nil {
-		maintenanceNow = opts.Check.Now()
-	}
 	for i := range r.SummaryRuleRuns {
-		r.SummaryRuleRuns[i].ExpectedDowntime = opts.Check.InDowntime(r.SummaryRuleRuns[i].Output.Name, maintenanceNow)
+		run := &r.SummaryRuleRuns[i]
+		run.ExpectedDowntime = opts.Check.InDowntime(run.Output.Name, at)
+		if run.ObservedAt.After(at) || (run.RunAt != nil && run.RunAt.After(at)) {
+			run.HealthStatus = "unknown"
+			run.Status = backend.EvidenceIncomplete
+			run.Detail = "summary observation is later than the scan"
+		}
 	}
 
 	rulesByID := make(map[string]int, len(g.Rules))
@@ -792,23 +808,7 @@ func BuildWithOptions(backendName string, g *graph.Graph, opts BuildOptions) *Re
 			ExpectedDowntime: a.ExpectedDowntime,
 			Consumers:        consumers,
 		}
-		if s.IngestLag.Status != "" {
-			var observedAt *time.Time
-			if !s.IngestLag.ObservedAt.IsZero() {
-				observed := s.IngestLag.ObservedAt
-				observedAt = &observed
-			}
-			src.IngestLag = &IngestLagHealth{
-				Status:        s.IngestLag.Status,
-				Method:        s.IngestLag.Method,
-				ObservedAt:    observedAt,
-				WindowSeconds: s.IngestLag.Window.Seconds(),
-				SampleCount:   s.IngestLag.SampleCount,
-				P95Seconds:    s.IngestLag.P95.Seconds(),
-				MaxSeconds:    s.IngestLag.Max.Seconds(),
-				Detail:        s.IngestLag.Detail,
-			}
-		}
+		src.IngestLag = reportIngestLag(s.IngestLag)
 		if v, ok := opts.Volume[s.Name]; ok {
 			src.Volume = &VolumeHealth{
 				Status:       v.Status,
@@ -845,6 +845,14 @@ func BuildWithOptions(backendName string, g *graph.Graph, opts BuildOptions) *Re
 	}
 	r.Summary.Sources = len(r.Sources)
 
+	// Convert the legacy input once, before walking rules that share fields.
+	fieldEvidence := opts.FieldEvidence
+	if fieldEvidence == nil && opts.SourceFields != nil {
+		fieldEvidence = make(map[string]backend.FieldEvidence, len(opts.SourceFields))
+		for source, fields := range opts.SourceFields {
+			fieldEvidence[source] = backend.FieldEvidence{Status: backend.EvidenceAssessed, Fields: fields}
+		}
+	}
 	for _, rule := range g.Rules {
 		r.Summary.Rules++
 		if !rule.Enabled {
@@ -1042,13 +1050,6 @@ func BuildWithOptions(backendName string, g *graph.Graph, opts BuildOptions) *Re
 			})
 			continue
 		}
-		fieldEvidence := opts.FieldEvidence
-		if fieldEvidence == nil && opts.SourceFields != nil {
-			fieldEvidence = make(map[string]backend.FieldEvidence, len(opts.SourceFields))
-			for source, fields := range opts.SourceFields {
-				fieldEvidence[source] = backend.FieldEvidence{Status: backend.EvidenceAssessed, Fields: fields}
-			}
-		}
 		if fieldAssessment := requiredFieldAssessment(rule, matched, fieldEvidence); fieldAssessment != nil {
 			r.RequiredFieldEvidence = append(r.RequiredFieldEvidence, *fieldAssessment)
 		}
@@ -1121,6 +1122,16 @@ func BuildWithOptions(backendName string, g *graph.Graph, opts BuildOptions) *Re
 		return a.Expression+a.Selector < b.Expression+b.Selector
 	})
 	r.SourceImpacts = buildSourceImpacts(r, g, opts)
+	if len(predicates) > 0 {
+		for i := range r.SourceImpacts {
+			impact := &r.SourceImpacts[i]
+			for j := range impact.Detections {
+				consumer := &impact.Detections[j]
+				consumer.FilteredInput = predicates[consumer.RuleID].source == impact.Source
+			}
+		}
+	}
+	r.finalizeScopedRuleInputs(predicates)
 	r.Producers = buildProducerHealth(r, opts)
 	// Display filters must not erase a producer's confirmed rule dependencies.
 	if opts.Scope != nil {
@@ -1132,7 +1143,7 @@ func BuildWithOptions(backendName string, g *graph.Graph, opts BuildOptions) *Re
 		}
 		r.SourceImpacts = visible
 	}
-	r.buildFindings(opts.Store, opts.Policy)
+	r.buildFindings(opts.Store, opts.Policy, predicates)
 	preserveLegacyInputResolutionIDs(r, g.Rules)
 	return r
 }
@@ -1298,7 +1309,44 @@ func buildSourceLineage(in []backend.LineageEvidence) []SourceLineage {
 	return out
 }
 
-func buildRuleSourceFreshness(rules []backend.Rule, in []backend.RulePredicateFreshnessEvidence, check health.Check, policy *Policy) []RuleSourceFreshness {
+type rulePredicate struct {
+	source      string
+	fields      []string
+	method      string
+	fingerprint string
+}
+
+func (r *Report) rulePredicates(g *graph.Graph) map[string]rulePredicate {
+	predicates := make(map[string]rulePredicate)
+	for _, rule := range g.Rules {
+		if !rule.Enabled || len(rule.PredicateFreshness) != 1 {
+			continue
+		}
+		method := predicateFreshnessMethod(rule.Clock())
+		sources := g.SourcesFor(rule.ID)
+		if len(sources) != 1 || method == "" {
+			continue
+		}
+		selector := rule.PredicateFreshness[0]
+		if selector.ProducerOnly || selector.Source != sources[0] || selector.Expression == "" {
+			continue
+		}
+		// Scope the opaque identifier to this target, rule, source and clock.
+		// Only the identifier is retained, never the expression or its literals.
+		parts := []string{"predicate-v1", r.TargetID, r.Instance, r.Backend, rule.ID, selector.Source, method, selector.Expression}
+		digest := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+		predicates[rule.ID] = rulePredicate{
+			source: selector.Source, fields: selector.Fields, method: method,
+			fingerprint: "filter-" + hex.EncodeToString(digest[:16]),
+		}
+	}
+	return predicates
+}
+
+func buildRuleSourceFreshness(rules []backend.Rule, predicates map[string]rulePredicate, in []backend.RulePredicateFreshnessEvidence, check health.Check, policy *Policy) []RuleSourceFreshness {
+	if len(in) == 0 {
+		return nil
+	}
 	ruleByID := make(map[string]backend.Rule, len(rules))
 	for _, rule := range rules {
 		ruleByID[rule.ID] = rule
@@ -1318,8 +1366,16 @@ func buildRuleSourceFreshness(rules []backend.Rule, in []backend.RulePredicateFr
 			observed := freshness.LastEvent
 			lastEvent = &observed
 		}
+		predicate := predicates[item.RuleID]
+		var fingerprint string
+		if predicate.source == item.Source && predicate.method == freshness.Method &&
+			slices.Equal(predicate.fields, item.Fields) &&
+			(rule.BackendObjectID == "" || item.BackendObjectID == "" || rule.BackendObjectID == item.BackendObjectID) {
+			fingerprint = predicate.fingerprint
+		}
 		out = append(out, RuleSourceFreshness{
-			RuleID: item.RuleID, BackendObjectID: firstNonEmpty(item.BackendObjectID, rule.BackendObjectID),
+			PredicateFingerprint: fingerprint,
+			RuleID:               item.RuleID, BackendObjectID: firstNonEmpty(item.BackendObjectID, rule.BackendObjectID),
 			RuleName: rule.Name, Source: item.Source, Fields: append([]string(nil), item.Fields...),
 			Status: freshness.Status, Method: freshness.Method, ObservedAt: freshness.ObservedAt,
 			WindowSeconds: freshness.Window.Seconds(), LastEvent: lastEvent,
@@ -1443,19 +1499,17 @@ func unusedTelemetryAssessment(g *graph.Graph, skip bool) UnusedTelemetryAssessm
 	return UnusedAssessmentLegacy
 }
 
-// windowsOnEventTime reports whether a rule's time range filters on event time
-// (@timestamp), which is the only case ingest lag can blind. A rule with a
-// timestamp override to the ingest-time field catches late events as they
-// arrive, so lag cannot open a blind window; an override to any other field is
-// not something the @timestamp-vs-event.ingested lag metric describes. Both are
-// left out of the lag check rather than flagged on a guess.
+// The paired source sample can establish a lag finding for an event-time
+// rule. It does not isolate the subset that used a fallback timestamp.
 func windowsOnEventTime(r backend.Rule) bool {
-	switch r.TimestampOverride {
-	case "", "@timestamp":
-		return true
-	default:
-		return false
+	return r.Clock() == backend.FreshnessEventTime
+}
+
+func ingestLagMargin(rule backend.Rule) (time.Duration, bool) {
+	if !windowsOnEventTime(rule) || rule.Interval <= 0 || rule.Lookback < rule.Interval {
+		return 0, false
 	}
+	return rule.Lookback - rule.Interval, true
 }
 
 // impairment evaluates the reduced-visibility checks for a live rule.
@@ -1536,8 +1590,7 @@ func impairment(rule backend.Rule, matched []string, srcByName map[string]backen
 	// healthy ones, so the finding names the offending source(s) rather than
 	// tainting the whole rule with a single stream's lag. Skipped entirely for
 	// rules that window on ingest time, which the lag cannot blind.
-	if windowsOnEventTime(rule) && rule.Lookback > 0 && rule.Interval > 0 && rule.Lookback >= rule.Interval {
-		margin := rule.Lookback - rule.Interval
+	if margin, ok := ingestLagMargin(rule); ok {
 		var lagSources []string
 		var p95Lag, maxLag time.Duration
 		for _, name := range matched {
@@ -1595,22 +1648,27 @@ func (r *Report) CandidateExitCode() int {
 	if r.Summary.UnmappedRules > 0 || r.Summary.RemoteRules > 0 {
 		return ExitError
 	}
-	if r.Policy != nil {
-		for _, finding := range r.Findings {
-			if finding.RuleID != "" && finding.Gates {
-				return ExitFindings
-			}
+	// Legacy summary-only reports and callers without candidate scope keep
+	// the finding totals used by the original default gate.
+	if r.Policy == nil && (r.Scope.Mode != "candidate" || len(r.Findings) == 0) {
+		if r.Summary.DeadDetections > 0 || r.Summary.ImpairedDetections > 0 {
+			return ExitFindings
 		}
 		return ExitHealthy
 	}
-	if r.Summary.DeadDetections > 0 || r.Summary.ImpairedDetections > 0 {
-		return ExitFindings
+	for _, finding := range r.Findings {
+		if r.candidateFindingGates(finding) {
+			return ExitFindings
+		}
 	}
 	return ExitHealthy
 }
 
 // ExitCode maps the report to the scan exit code.
 func (r *Report) ExitCode() int {
+	if r.Scope.Mode == "candidate" {
+		return r.CandidateExitCode()
+	}
 	if r.Policy != nil {
 		if r.Summary.GatedFindings > 0 {
 			return ExitFindings
@@ -1650,6 +1708,7 @@ func (r *Report) RedactWith(redactor *redactpkg.Redactor) {
 	}
 	r.Redacted = true
 	r.redactSourceImpacts(redactor)
+	r.redactScopedRuleInputs(redactor)
 	r.redactProducers(redactor)
 	r.Redaction = &RedactionMetadata{Algorithm: redactpkg.Algorithm, KeyID: redactor.KeyID()}
 	if r.TargetID != "" {
@@ -1832,6 +1891,9 @@ func (r *Report) RedactWith(redactor *redactpkg.Redactor) {
 	}
 	for i := range r.RuleSourceFreshness {
 		evidence := &r.RuleSourceFreshness[i]
+		if evidence.PredicateFingerprint != "" {
+			evidence.PredicateFingerprint = redactor.Value("filter", evidence.PredicateFingerprint)
+		}
 		evidence.RuleID = redactor.Value("rule", evidence.RuleID)
 		if evidence.BackendObjectID != "" {
 			evidence.BackendObjectID = redactor.Value("obj", evidence.BackendObjectID)
@@ -1899,6 +1961,9 @@ func redactFindings(redactor *redactpkg.Redactor, findings []Finding) {
 	for i := range findings {
 		finding := &findings[i]
 		finding.ID = redactor.Value("finding", finding.ID)
+		if finding.PredicateFingerprint != "" {
+			finding.PredicateFingerprint = redactor.Value("filter", finding.PredicateFingerprint)
+		}
 		if finding.RuleID != "" {
 			finding.RuleID = redactor.Value("rule", finding.RuleID)
 		}

@@ -4,7 +4,16 @@
 coverage.out
 .DS_Store
 
-# scan reports are blind-spot maps — never commit them
+# Local reports and state files
+/report.json
+/report.html
+/deadair.sarif
+/state.json
+/latest.json
+/before.json
+/after.json
+/scan.json
+/sample-report.json
 deadair-report*.json
 *.report.json
 deadair-state*.json

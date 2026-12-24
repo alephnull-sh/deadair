@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/alephnull-sh/deadair/internal/backend"
+	"github.com/alephnull-sh/deadair/internal/backend/searchcatalog"
 )
 
 const defaultConcurrency = 4
@@ -106,33 +107,22 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, ou
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-type totalHits int
+type totalHits struct {
+	Value    *int   `json:"value"`
+	Relation string `json:"relation"`
+}
 
 func (t *totalHits) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
-	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
-		*t = 0
-		return nil
+	if len(data) > 0 && data[0] == '{' {
+		type object totalHits
+		return json.Unmarshal(data, (*object)(t))
 	}
-	if data[0] == '{' {
-		var out struct {
-			Value int `json:"value"`
-		}
-		if err := json.Unmarshal(data, &out); err != nil {
-			return err
-		}
-		*t = totalHits(out.Value)
-		return nil
-	}
-	var n int
-	if err := json.Unmarshal(data, &n); err != nil {
-		return err
-	}
-	*t = totalHits(n)
-	return nil
+	return json.Unmarshal(data, &t.Value)
 }
 
 type detectorSearchResponse struct {
+	searchcatalog.SearchCompletion
 	Hits struct {
 		Total totalHits `json:"total"`
 		Hits  []struct {
@@ -210,11 +200,25 @@ type detectorTrigger struct {
 func (c *Client) Rules(ctx context.Context) ([]backend.Rule, error) {
 	const pageSize = 100
 	var rules []backend.Rule
+	var total int
 	for from := 0; ; from += pageSize {
-		body := strings.NewReader(fmt.Sprintf(`{"from":%d,"size":%d,"query":{"match_all":{}}}`, from, pageSize))
+		body := strings.NewReader(fmt.Sprintf(`{"from":%d,"size":%d,"track_total_hits":true,"query":{"match_all":{}}}`, from, pageSize))
 		var sr detectorSearchResponse
 		if err := c.do(ctx, http.MethodPost, "/_plugins/_security_analytics/detectors/_search", body, &sr); err != nil {
 			return nil, fmt.Errorf("listing security analytics detectors: %w", err)
+		}
+		if err := sr.SearchCompletion.Err(); err != nil {
+			return nil, fmt.Errorf("listing security analytics detectors: %w", err)
+		}
+		hitTotal := sr.Hits.Total
+		if hitTotal.Value == nil || (hitTotal.Relation != "" && hitTotal.Relation != "eq") {
+			return nil, errors.New("security analytics detector inventory has no exact total")
+		}
+		if from == 0 {
+			total = *hitTotal.Value
+		}
+		if *hitTotal.Value != total || total < from || sr.Hits.Hits == nil || len(sr.Hits.Hits) != min(pageSize, total-from) {
+			return nil, errors.New("security analytics detector inventory returned an incomplete page")
 		}
 		for _, hit := range sr.Hits.Hits {
 			fields := hit.Source.fields()
@@ -247,8 +251,7 @@ func (c *Client) Rules(ctx context.Context) ([]backend.Rule, error) {
 			}
 			rules = append(rules, rule)
 		}
-		total := int(sr.Hits.Total)
-		if len(sr.Hits.Hits) == 0 || len(sr.Hits.Hits) < pageSize || (total > 0 && from+len(sr.Hits.Hits) >= total) {
+		if len(rules) == total {
 			break
 		}
 	}
@@ -704,6 +707,7 @@ func riskScore(sev string) int {
 }
 
 type dsStatsResponse struct {
+	Shards      searchcatalog.ShardResults `json:"_shards"`
 	DataStreams []struct {
 		Name                string `json:"data_stream"`
 		StoreSizeBytes      int64  `json:"store_size_bytes"`
@@ -737,10 +741,20 @@ func backingStream(index string) (string, bool) {
 	return "", false
 }
 
-// Sources inventories data streams and plain indices with their health stats.
-// Data-stream freshness comes from _data_stream/_stats when available; plain
-// indices fall back to a bounded-concurrency size-0 max(@timestamp) aggregation.
+// Sources inventories data streams and plain indices and fills their freshness.
 func (c *Client) Sources(ctx context.Context) ([]backend.Source, error) {
+	sources, err := c.SourceCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.fillFreshness(ctx, sources); err != nil {
+		return nil, err
+	}
+	return sources, nil
+}
+
+// SourceCatalog inventories source names and stats without fallback searches.
+func (c *Client) SourceCatalog(ctx context.Context) ([]backend.Source, error) {
 	var (
 		ds     dsStatsResponse
 		cats   []catIndex
@@ -769,9 +783,7 @@ func (c *Client) Sources(ctx context.Context) ([]backend.Source, error) {
 	var sources []backend.Source
 	for _, ci := range cats {
 		if stream, ok := backingStream(ci.Index); ok {
-			if n, err := strconv.ParseInt(ci.DocsCount, 10, 64); err == nil {
-				streamDocs[stream] += n
-			}
+			streamDocs[stream] = searchcatalog.AddDocCount(streamDocs[stream], ci.DocsCount)
 			continue
 		}
 		if strings.HasPrefix(ci.Index, ".") {
@@ -786,6 +798,10 @@ func (c *Client) Sources(ctx context.Context) ([]backend.Source, error) {
 		}
 		sources = append(sources, s)
 	}
+	// Partial data-stream stats still identify sources. Only a complete
+	// response can supply their maximum timestamp.
+	completeStats := !ds.Shards.Incomplete()
+	cutoff := time.Now().Add(backend.FreshnessClockSkew)
 	for _, d := range ds.DataStreams {
 		size := d.StoreSizeBytes
 		if size == 0 {
@@ -795,63 +811,38 @@ func (c *Client) Sources(ctx context.Context) ([]backend.Source, error) {
 		if n, ok := streamDocs[d.Name]; ok {
 			s.Docs = n
 		}
-		if d.MaximumTimestamp > 0 {
-			s.LastEvent = time.UnixMilli(d.MaximumTimestamp)
+		if stamp := time.UnixMilli(d.MaximumTimestamp); completeStats && d.MaximumTimestamp > 0 && !stamp.After(cutoff) {
+			s.LastEvent = stamp
+			if s.Docs == 0 {
+				// CAT and stream stats are separate reads. The timestamp
+				// establishes event presence even if the count is unknown.
+				s.Docs = -1
+			}
 		}
 		sources = append(sources, s)
 	}
 
-	c.fillFreshness(ctx, sources)
-	return sources, nil
+	return sources, ctx.Err()
 }
 
-// fillFreshness resolves LastEvent for sources that lack it, with bounded
-// concurrency. Failures are tolerated: a source we cannot date reports as
-// status "unknown" rather than failing the scan.
-func (c *Client) fillFreshness(ctx context.Context, sources []backend.Source) {
-	sem := make(chan struct{}, c.concurrency())
-	var wg sync.WaitGroup
-	for i := range sources {
-		if sources[i].LastEvent.After(time.Now().Add(backend.FreshnessClockSkew)) {
-			sources[i].LastEvent = time.Time{}
-		}
-		if !sources[i].LastEvent.IsZero() || sources[i].Docs == 0 {
-			continue
-		}
-		wg.Add(1)
-		go func(s *backend.Source) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			if ts, err := c.maxTimestamp(ctx, s.Name); err == nil {
-				s.LastEvent = ts
-			}
-		}(&sources[i])
-	}
-	wg.Wait()
+// CandidateFreshness fills LastEvent for the caller's resolved input sources.
+func (c *Client) CandidateFreshness(ctx context.Context, sources []backend.Source) error {
+	return c.fillFreshness(ctx, sources)
 }
 
-func (c *Client) maxTimestamp(ctx context.Context, index string) (time.Time, error) {
-	body := strings.NewReader(fmt.Sprintf(`{"size":0,"track_total_hits":false,"query":{"range":{"@timestamp":{"lte":"now+%ds"}}},"aggs":{"latest":{"max":{"field":"@timestamp"}}}}`, int(backend.FreshnessClockSkew/time.Second)))
-	var out struct {
-		Aggregations struct {
-			Latest struct {
-				Value *float64 `json:"value"`
-			} `json:"latest"`
-		} `json:"aggregations"`
-	}
-	path := "/" + url.PathEscape(index) + "/_search"
-	if err := c.do(ctx, http.MethodPost, path, body, &out); err != nil {
-		return time.Time{}, err
-	}
-	if out.Aggregations.Latest.Value == nil {
-		return time.Time{}, nil
-	}
-	stamp := time.UnixMilli(int64(*out.Aggregations.Latest.Value))
-	if stamp.After(time.Now().Add(backend.FreshnessClockSkew)) {
-		return time.Time{}, fmt.Errorf("freshness result exceeded the clock-skew limit")
-	}
-	return stamp, nil
+func (c *Client) fillFreshness(ctx context.Context, sources []backend.Source) error {
+	return searchcatalog.FillFreshness(ctx, sources, c.concurrency(), c.maxTimestamp)
+}
+
+func (c *Client) maxTimestamp(ctx context.Context, index string) backend.FreshnessEvidence {
+	// OpenSearch 3.10 can report terminated_early for a max-only size-zero
+	// request. Keep a minimal hit collector, but return only completion
+	// metadata and the aggregate. No document contents are requested.
+	body := strings.NewReader(fmt.Sprintf(`{"size":1,"_source":false,"stored_fields":"_none_","track_total_hits":false,"query":{"range":{"@timestamp":{"lte":"now+%ds"}}},"aggs":{"latest":{"max":{"field":"@timestamp"}}}}`, int(backend.FreshnessClockSkew/time.Second)))
+	var out searchcatalog.MaxTimestampResponse
+	path := "/" + url.PathEscape(index) + "/_search?allow_partial_search_results=false&filter_path=timed_out,terminated_early,_shards,aggregations.latest.value"
+	err := c.do(ctx, http.MethodPost, path, body, &out)
+	return out.Evidence(err)
 }
 
 type fieldCapsResponse struct {

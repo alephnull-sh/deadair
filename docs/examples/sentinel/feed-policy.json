@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "gate_classes": [
+    "dead-detection",
+    "impaired-detection",
+    "source-degraded",
+    "volume-low",
+    "schema-drift",
+    "producer-stale"
+  ],
+  "producers": [
+    {
+      "id": "london-edge",
+      "source": "CommonSecurityLog",
+      "match": {"DeviceName": "fw-lon-01"},
+      "max_stale": "15m",
+      "basis": "event_time",
+      "owner": "Network operations",
+      "runbook": "https://wiki.example.net/runbooks/firewall-log-delivery"
+    }
+  ]
+}

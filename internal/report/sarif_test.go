@@ -104,3 +104,38 @@ func TestWriteSARIFProducesValidV210AndHonorsRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestSARIFCandidateLocationURIs(t *testing.T) {
+	r := &Report{Findings: []Finding{{
+		ID: "finding", Class: FindingDead, Reason: ReasonDisconnected, RuleID: "candidate",
+	}}}
+	for _, tc := range []struct {
+		name, path, want string
+	}{
+		{"nested and reserved", "./rules/endpoint checks/one #+% &.ndjson", "rules/endpoint%20checks/one%20%23%2B%25%20%26.ndjson"},
+		{"literal percent escape", "rules/%2F.ndjson", "rules/%252F.ndjson"},
+		{"missing", "", defaultSARIFURI},
+		{"parent", "../private/outside.json", defaultSARIFURI},
+		{"parent after cleaning", "rules/../../private/outside.json", defaultSARIFURI},
+		{"absolute", "/private/outside.json", defaultSARIFURI},
+		{"windows absolute", "C:\\private\\outside.json", defaultSARIFURI},
+		{"windows UNC", "\\\\fileserver\\private\\outside.json", defaultSARIFURI},
+		{"file URI", "file:///private/outside.json", defaultSARIFURI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := r.SARIFBytes(SARIFOptions{
+				RuleLocations: map[string]string{"candidate": tc.path},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var parsed sarifLog
+			if err := json.Unmarshal(data, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			if got := parsed.Runs[0].Results[0].Locations[0].PhysicalLocation.ArtifactLocation.URI; got != tc.want {
+				t.Errorf("artifact URI = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -13,256 +13,161 @@
 </p>
 
 <p align="center">
-  <strong>deadair checks whether enabled SIEM detections still have the telemetry they need.</strong><br>
-  It reports missing or stale data, ingest delays, and schema mismatches.
+  <strong>Which detection rules lost their logs?</strong><br>
+  A read-only CLI for Microsoft Sentinel, Elastic Security and OpenSearch Security Analytics.
 </p>
 
 <p align="center">
-  Runs locally · Read-only · No agent · No telemetry upload
+  <a href="https://github.com/alephnull-sh/deadair/releases/latest"><strong>Download deadair</strong></a> ·
+  <a href="https://alephnull-sh.github.io/deadair/examples/sample-report.html">Open a sample report</a> ·
+  <a href="#connect-a-siem">Connect a SIEM</a>
 </p>
 
 <p align="center">
-  <a href="https://alephnull-sh.github.io/deadair/">Read the technical write-up</a> ·
-  <a href="https://www.detectionengineering.net/i/208193682/detection-engineering-gem">Featured in Detection Engineering Weekly</a> ·
-  <a href="https://tldrsec.com/p/tldr-sec-341">Featured in tl;dr sec #341</a>
-</p>
-
-<p align="center">
-  <a href="https://alephnull-sh.github.io/deadair/#elastic-demo"><img alt="An Elastic scan showing missing and stale inputs, missing fields, and delayed events" src="docs/assets/scan-lab.png" width="860"></a>
-</p>
-
-<p align="center">
-  <sub>Missing fields and delayed events in a disposable Elastic lab. Open the image for the short recording with playback controls, or reproduce it with <code>make record-scan-lab</code>.</sub>
+  <a href="https://alephnull-sh.github.io/deadair/">Technical write-up</a> ·
+  Featured in <a href="https://www.detectionengineering.net/i/208193682/detection-engineering-gem">Detection Engineering Weekly</a>
+  and <a href="https://tldrsec.com/p/tldr-sec-341">tl;dr sec #341</a>
 </p>
 
 ## Why deadair
 
-A rule can be enabled, scheduled, and error-free after the data it needs has disappeared. deadair
-reads the live rule inventory, resolves each rule's inputs using the backend's native semantics, and
-checks the concrete sources behind them.
+An enabled rule can run on schedule and search an empty index for weeks.
+deadair shows which rules have lost their inputs and which feed to check first.
 
-It catches:
+In this simulated Elastic scan, **one stale Sysmon stream accounts for 200 of 235
+failing rules**. Start with the Windows collector.
 
-- rules whose index, alias, or data-stream selectors resolve to nothing;
-- mixed-selector rules where one declared input has disappeared while another still resolves;
-- rules whose matching sources are all stale or empty;
-- on Elastic, rules running with missing declared fields;
-- on Elastic and eligible Sentinel Scheduled rules, an ingest-lag blind window;
-- on Sentinel, rules whose known sources use an incompatible Basic or Auxiliary table plan;
-- on Elastic and OpenSearch, healthy telemetry that no enabled detection reads.
+[![500 enabled rules, 40 sources. The first row points to the stale Sysmon stream behind 200 failures.](docs/assets/scale-scan.png)](docs/examples/README.md#one-source-behind-200-failures)
 
-deadair supports Elastic Security, OpenSearch Security Analytics, and Microsoft Sentinel.
+[Watch the 17-second scan](docs/assets/scale-scan.mp4) ·
+[Reproduce this view](#replay-the-500-rule-scan) ·
+[Inspect the affected rules](docs/investigate.md#start-with-the-input-that-affects-the-most-rules)
 
 ## Quick start
 
-Download a binary for macOS, Linux, or Windows from
-[GitHub Releases](https://github.com/alephnull-sh/deadair/releases), or install with Go:
+[Download a binary](https://github.com/alephnull-sh/deadair/releases) for macOS,
+Linux or Windows. Rename it to `deadair` (`deadair.exe` on Windows) and put it on your
+`PATH`. On macOS or Linux, run `chmod +x deadair` first.
+
+Try a [saved Elastic report](https://alephnull-sh.github.io/deadair/examples/sample-report.json)
+without SIEM credentials.
+
+```sh
+curl -fsSLO https://alephnull-sh.github.io/deadair/examples/sample-report.json
+deadair inspect --rule "Sysmon registry run-key modification" sample-report.json
+```
+
+The rule searches `winlogbeat-sysmon-*`. Nothing in the lab matched that pattern.
+
+<details>
+<summary>Install with Go</summary>
 
 ```sh
 go install github.com/alephnull-sh/deadair/cmd/deadair@latest
 ```
 
-Print the read-only setup for your SIEM:
+</details>
+
+<details>
+<summary>Verify a downloaded binary</summary>
+
+Use the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) to check the
+build provenance before running it. Substitute the filename and tag you downloaded.
 
 ```sh
-deadair setup elastic      # Elastic Security
-deadair setup opensearch   # OpenSearch Security Analytics
-deadair setup sentinel     # Microsoft Sentinel
+gh attestation verify deadair_v0.10.0_linux-amd64 -R alephnull-sh/deadair \
+  --signer-workflow alephnull-sh/deadair/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.10.0
 ```
 
-Run one setup, then verify and scan:
+</details>
+
+### Replay the 500-rule scan
+
+With deadair v0.10.0 or later, download the saved scan and see which source affects the most rules.
 
 ```sh
-deadair check   # verify the credential can scan
-deadair scan    # assess live rules and telemetry
+curl -fsSLO https://alephnull-sh.github.io/deadair/examples/scale/scan.json
+deadair inspect scan.json
+deadair inspect --source logs-windows.sysmon_operational-use1 scan.json
 ```
 
-Exit codes are stable: `0` passes the configured gate, `1` means gated findings, and `2` means the scan failed.
-
-To check a source, an expected producer, or a single rule in a saved report:
-
-```sh
-deadair scan --json-out report.json --html-out report.html
-deadair inspect --source CommonSecurityLog report.json
-deadair inspect --rule "PowerShell from legacy endpoints" report.json
-```
-
-Use a source or rule name from your report. The [investigation guide](docs/investigate.md) also covers
-individual Sentinel feeds, maintenance, and recovery tracking.
+The source view shows four rules in a terminal. Add `-v` to list all 200.
 
 ## How it works
 
-| Stage | What deadair does |
-|---|---|
-| Inventory | reads enabled detections and the inputs they declare |
-| Resolve | uses native index resolution on Elastic and OpenSearch; on Sentinel, combines KQL analysis with table, watchlist, saved-function, ASIM, and mapped cross-workspace evidence |
-| Measure | checks source freshness and timing, plus schema and storage where the backend supports them |
-| Report | emits terminal, JSON, HTML, SARIF, fleet rollups, and Prometheus metrics with the evidence behind each verdict |
+`scan` checks the inputs of enabled rules. `inspect` traces a finding to a rule,
+source or sender. `diff` shows what changed after a repair.
 
-Sentinel follows the same rule-to-source model and adds literal watchlists, saved functions, ASIM
-parsers, mapped workspaces, and summary-table lineage. It also shows when a filtered slice of a
-shared table has gone quiet or a summary pipeline has fallen behind.
+In our Sentinel lab, `CommonSecurityLog` had fresh events from Dublin. London was
+sending hour-old records. Only London missed its [15-minute target](docs/usage.md#monitor-an-expected-feed).
 
-The [usage guide](docs/usage.md#microsoft-sentinel) describes the evidence rules, and the
-[validation record](docs/validation.md#sentinel-live-conformance) records the live test coverage.
+[![The London feed failed its 15-minute limit. Dublin's missing SourceIP values triggered a warning.](docs/assets/sentinel-firewalls.png)](docs/examples/README.md#two-firewalls-share-a-table)
 
-<p align="center">
-  <a href="https://alephnull-sh.github.io/deadair/#sentinel-demo"><img alt="A quiet London firewall feed and its dependent detection inside Sentinel CommonSecurityLog" src="docs/assets/sentinel-lab.png" width="860"></a>
-</p>
+[Replay the repair](docs/examples/README.md) · [Watch the recording](docs/assets/sentinel-firewalls.mp4) · [See sample events](docs/examples/sentinel/events.json)
 
-<p align="center">
-  <sub>Two firewall feeds share <code>CommonSecurityLog</code>. One stops; the other keeps reporting. The recording shows the saved failure and recovery scans. See the <a href="docs/validation.md#sentinel-live-conformance">validation record</a> for the lab conditions.</sub>
-</p>
-
-deadair checks whether a detection's telemetry is present and healthy. It does not validate rule
-logic or prove that a simulated attack will fire an alert. Use static rule validation and end-to-end
-detection tests for those jobs.
+[Copy the Sentinel policy](docs/examples/sentinel/feed-policy.json) to watch one of your own
+firewalls. Set the device name, time limit, owner and runbook URL.
 
 ## Findings
 
-| Finding | Meaning | First check |
-|---|---|---|
-| no matching source | none of the rule's inputs resolve to a visible index, data stream, or Sentinel table | pattern changes, missing integrations, and credential scope |
-| all sources stale or empty | every resolved source is unusable right now | source cadence and the ingest path |
-| missing fields | an Elastic rule-declared field is absent or non-searchable in one or more resolved sources after every source mapping was read | parser, package, and mapping changes |
-| lag blind window | paired-event p95 ingest lag exceeds the rule's lookback margin | rule interval, lookback, timestamp override, and pipeline delay |
-| partial input coverage | the complete expression resolves, but one positive selector within it resolves empty | migrations, fallback selectors, and expected alternatives; informational unless policy gates it |
-| source plan incompatible | a Sentinel rule depends on a Basic or Auxiliary table that is not eligible for the analytics-rule evidence path | table plan and rule type |
-| source degradation | a source is stale, empty, low-volume, or schema-drifted | source history and expected maintenance |
-| unused telemetry | on Elastic or OpenSearch, data is being stored but no enabled local detection resolves to it | disabled rules and intentional collection |
-| expected producer quiet | a configured Sentinel vendor, product, or device feed hasn't reported within its threshold | that feed's sender and collector |
-| summary pipeline unhealthy | a relevant Sentinel summary job failed or its last success is overdue | the native execution record and summary query |
+London recovered. Dublin's `SourceIP` went from empty in all 20 events to present
+in 80 of 100. Three rules could still miss late events. The [walkthrough](docs/investigate.md)
+explains why.
 
-Producer and summary-pipeline findings affect exit status when their classes are selected in the
-policy. A quiet device feed is reported separately from other consumers of its shared table.
-
-Every verdict is limited to what the configured credential can see. JSON reports include the
-configured expressions, resolved sources, resolution method, assessment status, backend metadata,
-and capability evidence. See the [usage guide](docs/usage.md) for worked examples and triage.
+The [usage guide](docs/usage.md) covers missing sources, unsearchable fields, ingest
+delay and gaps in the evidence. Test rule logic and alert delivery separately.
 
 ## Connect a SIEM
 
-Elastic:
+Each setup command prints the read-only permissions and connection steps.
+
+| Backend | Setup | Permissions |
+|---|---|---|
+| Microsoft Sentinel | `deadair setup sentinel` | [Workspace and Logs access](docs/credentials/sentinel.md) |
+| Elastic Security | `deadair setup elastic` | [Elasticsearch and Kibana](docs/credentials/elastic.md) |
+| OpenSearch Security Analytics | `deadair setup opensearch` | [OpenSearch role](docs/credentials/opensearch.md) |
 
 ```sh
-export DEADAIR_ES_URL=https://es.example.internal:9200
-export DEADAIR_KIBANA_URL=https://kibana.example.internal:5601
-export DEADAIR_API_KEY=<read-only-api-key>
-
 deadair check
 deadair scan --json-out report.json --html-out report.html
+deadair inspect report.json
 ```
 
-OpenSearch:
-
-```sh
-export DEADAIR_BACKEND=opensearch
-export DEADAIR_OPENSEARCH_URL=https://opensearch.example.internal:9200
-export DEADAIR_OPENSEARCH_USERNAME=deadair
-export DEADAIR_OPENSEARCH_PASSWORD=<password>
-
-deadair check
-deadair scan
-```
-
-Microsoft Sentinel:
-
-```sh
-az login --tenant <tenant-id>
-
-export DEADAIR_BACKEND=sentinel
-export DEADAIR_AZURE_SUBSCRIPTION_ID=<subscription-id>
-export DEADAIR_AZURE_RESOURCE_GROUP=<resource-group>
-export DEADAIR_SENTINEL_WORKSPACE=<workspace-resource-name>
-# Optional: JSON allowlist for literal workspace() targets.
-# export DEADAIR_SENTINEL_REMOTES=/restricted/path/sentinel-remotes.json
-
-deadair check
-deadair scan
-```
-
-Before deadair assesses a rule's mapped remote workspace, that workspace must have Sentinel
-deployed. Same-subscription mappings can prove source availability. Cross-subscription rules need
-runtime evidence tied to the exact rule identity. See the
-[Sentinel usage details](docs/usage.md#microsoft-sentinel) for the evidence rules, workspace and
-region limits, and Microsoft's performance guidance.
-
-Use the documented read-only roles for
-[Elastic](docs/credentials/elastic.md), [OpenSearch](docs/credentials/opensearch.md), or
-[Microsoft Sentinel](docs/credentials/sentinel.md).
+Check a familiar rule against its expected source. For Sentinel, see
+[cross-workspace setup](docs/usage.md#microsoft-sentinel).
 
 ## CI, fleets, and monitoring
 
-```sh
-# Check candidate rules or a rule directory against live sources.
-deadair scan --rule detections/windows/ --rule detections/new-rule.json --sarif-out deadair.sarif
-
-# Fail only on new regressions between reports.
-deadair diff yesterday.json today.json
-
-# Scan multiple SIEM instances from one process.
-deadair scan --fleet fleet.json --fleet-concurrency 4
-
-# Serve Prometheus metrics and keep the latest report on disk.
-deadair serve --interval 5m --json-out latest.json
-```
-
-`scan --rule` checks candidate rules against live telemetry without counting existing backlog. `diff`
-works with redacted reports created with the same caller-held key. Fleet files point to environment
-variables or restricted secret files rather than storing secrets inline, and `serve` re-reads secret
-and certificate files on each scan.
-
-The [official GitHub Action](docs/usage.md#gate-detection-changes) wraps single-instance candidate
-gates for Elastic, OpenSearch, and Sentinel. It summarizes any findings on the job page, uploads a
-redacted JSON report, and can write a SARIF file or apply a policy without installing a rule.
-Sentinel workflows authenticate the runner to Azure first; the Action defines no Azure credential
-inputs.
-
-See [CI gate behavior](docs/usage.md#gate-detection-changes),
-[fleet and MSSP deployment](docs/mssp.md), and the [Prometheus examples](contrib/) for configurations
-to test in your own environment.
+- [Check a rule before you merge it](docs/usage.md#gate-detection-changes) with the CLI or GitHub Action.
+- [Scan several tenants](docs/mssp.md) and review findings by instance.
+- [Use the Prometheus alerts and Grafana dashboard](contrib/).
 
 ## Tested backends
 
-| Backend | Live validation |
-|---|---|
-| Elastic Security | trusted CI on 8.19.25 and 9.5.6 |
-| OpenSearch Security Analytics | trusted CI on 2.19.7 and 3.10.0 |
-| Microsoft Sentinel | recorded opt-in conformance in disposable UK South workspaces; see [validation status](docs/validation.md#sentinel-live-conformance) |
+Elastic Security 8.19.25 and 9.5.6, OpenSearch Security Analytics 2.19.7 and 3.10.0,
+and [Microsoft Sentinel in UK South](docs/validation.md#sentinel-live-conformance).
 
-The Sentinel conformance run is manual, not scheduled CI.
+Earlier demos show [Elastic](https://alephnull-sh.github.io/deadair/#elastic-demo)
+([screenshot](docs/assets/scan-lab.png)) and [Sentinel](https://alephnull-sh.github.io/deadair/#sentinel-demo)
+([screenshot](docs/assets/sentinel-lab.png)).
 
 ## Security model
 
-- All adapter calls are read-only. Trusted Elastic and OpenSearch tests plus separate Sentinel lab
-  probes verify that the documented scan identities cannot perform representative writes.
-- Reports, HTML, SARIF, state files, and fleet output are written `0600` on POSIX systems.
-- Credentials can come from environment variables or files, avoiding secrets in process arguments.
-- `--redact` replaces tenant, rule, source, pattern, field, dependency, lineage, provenance,
-  workspace, watchlist, template, and package identifiers with keyed HMAC pseudonyms. Validated
-  dependency probe expressions and their KQL arguments are never serialized. A
-  `--redact-key-file` generated from random bytes also enables redaction and keeps names stable
-  across separate runs.
-- The exporter binds to loopback by default.
-- deadair has no phone-home behavior or usage telemetry.
-
-Treat reports as sensitive SOC artifacts: they identify blind detections, source names, schema gaps,
-and unused collection.
+deadair runs locally, reads from your SIEM and sends no telemetry home. Reports
+can reveal internal names and coverage gaps. [Redact and review](docs/usage.md#share-reports-safely)
+before sharing.
 
 ## Documentation
 
-- [Usage guide](docs/usage.md) — first scans, report evidence, findings, CI gates, state, and fleets
-- [Investigate a telemetry gap](docs/investigate.md) — source consumers, expected feeds, and recovery
-- [Validation status](docs/validation.md) — tested paths and current limits
-- [Architecture](docs/architecture.md) — backend contract, data model, safety properties, and limits
-- [Best practices](docs/best-practices.md) — rollout order, alert context, and routing
-- [MSSP guide](docs/mssp.md) — secrets, redaction, scheduling, and tenant failure handling
-- [Detections that run but can't see](https://alephnull-sh.github.io/deadair/) — the problem and a reproducible simulation
+[Saved examples](docs/examples/README.md) · [CLI guide](docs/usage.md) ·
+[Rollout](docs/best-practices.md) · [Validation](docs/validation.md) ·
+[Architecture](docs/architecture.md) · [Detections that run but can't see](https://alephnull-sh.github.io/deadair/)
 
 ## Contributing
 
-Open an issue for bugs, suggestions, or sanitized reproductions. Maintainers handle code changes.
-See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+If deadair disagrees with your SIEM, [show us what you found](https://github.com/alephnull-sh/deadair/issues/new?template=dogfood_report.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for what to include.
 
 ## License
 

@@ -1,9 +1,13 @@
 # Validation status
 
-deadair is tested against live Elastic, OpenSearch, and Microsoft Sentinel APIs, with local contract
-fixtures covering paths that are unsafe or impractical to reproduce live. This page says what runs
-in CI, what was checked manually, and what remains unproven. For finding terminology and triage, see
+deadair is tested against live Elastic, OpenSearch, and Microsoft Sentinel APIs. Local contract
+tests cover cases that are hard to reproduce in a live lab. For finding terminology and triage, see
 [Read the findings](usage.md#read-the-findings).
+
+- [Live CI and fixture coverage](#test-coverage)
+- [December live scans](#december-2026-live-validation) and [terminal scale testing](#terminal-behavior-at-scale)
+- [Sentinel conformance](#sentinel-live-conformance) and [current limits](#current-limits)
+- [Verify your deployment](#verify-a-deployment)
 
 ## Test coverage
 
@@ -17,34 +21,76 @@ conformance test is opt-in and does not run on a schedule.
 | Elastic backend | live integration tests using the documented read-only role |
 | OpenSearch backend | live integration tests using the documented read-only role |
 | Sentinel backend | local parser, API-contract, permission-evidence, report, and CLI tests |
-| Sentinel live path | opt-in read-only conformance test against a pre-seeded disposable workspace |
-| Sentinel GitHub Action | GitHub-hosted OIDC run against two disposable UK South workspaces: ARM and Logs reads, candidate gates, redacted artifacts, job summaries, read-only boundaries and session cleanup; local wrapper tests cover input mapping and environment isolation |
+| Sentinel live path | opt-in read-only conformance against a pre-seeded workspace, plus a separate December development lab |
+| Sentinel GitHub Action | GitHub-hosted OIDC run against two disposable UK South workspaces covering ARM and Logs reads, candidate gates, redacted artifacts, job summaries, write denials, and session cleanup. Local tests cover input mapping and environment isolation. |
 | native input resolution | index/alias/data-stream cases plus Sentinel KQL table, closed scalar function, literal watchlist, ASIM, remote workspace, plan, and permission outcomes |
-| Sentinel enrichment | the live lab covers narrow filtered source activity, structural summary lineage, a bounded successful `LASummaryLogs` run, and its matching Basic-to-Analytics output bin; native-template and Content Hub associations also have fixture coverage |
-| Expected producers | live shared-table failure, recovery, maintenance, and exporter checks; local tests cover selector bounds, unavailable evidence, stable findings, and diffs |
-| Sentinel execution identity | fixture tests require an exact successful `SentinelHealth` event after the latest rule change and no older than the rule cadence plus the documented scheduling delay; other execution-identity cases remain unassessed |
-| write safety | live Elastic and OpenSearch tests require representative writes to be rejected; separate Sentinel lab probes confirmed its scan identity could not delete rules or tables or retrieve shared keys |
-| candidate-rule checks | repeatable file and directory `scan --rule` parser and gate tests; Sentinel covers direct ARM JSON, one Azure-Sentinel analytic-rule YAML document, and deployment templates whose rule values resolve from literals, defaults, or simple variables |
+| Sentinel enrichment | live checks cover filtered source activity, structural summary lineage, and a successful `LASummaryLogs` run with a matching Basic-to-Analytics output bin. Fixtures cover native-template and Content Hub associations. |
+| Expected producers | live Sentinel shared-table failure, recovery, maintenance, and exporter checks, plus live clock and field samples. Elastic and OpenSearch cover named indices, data streams after rollover, and indexed field presence. Local tests cover selector bounds, unavailable evidence, and recovery requirements. |
+| Sentinel execution identity | fixture tests require an exact successful `SentinelHealth` event after the latest rule change and within the rule cadence plus the documented scheduling delay |
+| write safety | live Elastic and OpenSearch tests require representative writes to be rejected. Separate Sentinel conformance probes checked rule and table deletion and shared-key retrieval. |
+| candidate-rule checks | repeatable file and directory `scan --rule` parser and gate tests. Sentinel covers direct ARM JSON, one Azure-Sentinel analytic-rule YAML document, and deployment templates whose rule values resolve from literals, defaults, or simple variables. |
 | fleet behavior | mixed-backend integration tests with parallel fleet execution, per-instance policy/downtime overrides, and a five-instance MSSP lab |
 | reports | terminal, JSON, HTML, SARIF, redacted JSON and SARIF, and Prometheus output |
 
 The MSSP lab includes healthy, failed, and unreachable tenants. It exercises partial failures,
 per-instance state, schema drift, downtime suppression, redaction, and exporter labels.
 
+## December 2026 live validation
+
+On 2026-12-24, a separate disposable Sentinel lab in UK South used a provisioning identity.
+deadair exercised the ARM inventory and Logs query read paths. The lab sent 66 synthetic custom
+table rows and 140 synthetic PAN-OS-shaped `CommonSecurityLog` rows directly through the Logs
+Ingestion API. The firewall rows were already normalized. Device delivery, raw CEF parsing, and
+end-to-end detection firing were outside the test.
+
+- The custom table tested missing inputs, old event timestamps with recent arrivals, and freshness
+  after new events. Both v0.9.0 and the development build exercised live paths.
+  A candidate scan tested the NRT ingestion clock alongside the Scheduled event clock. Development
+  scans also distinguished an empty field from a missing column and an undersized sample.
+  [v0.9.0 release](https://github.com/alephnull-sh/deadair/releases/tag/v0.9.0).
+- The firewall scan read five Scheduled rules and the built-in Fusion rule. The shared table
+  stayed fresh while London's latest event was about an hour old and its latest arrival was less
+  than two minutes old. New events confirmed recovery of London's `producer-stale` finding.
+  Dublin stayed fresh and its advisory `SourceIP` coverage moved from 0 of 20 events to 80 of 100.
+  Three `lag-blind-window` findings remained in the after report. A final check verified lab teardown.
+
+The development build passed 15 local integration tests on each search pair, Elastic 8.19.25
+with OpenSearch 2.19.7 and Elastic 9.5.6 with OpenSearch 3.10.0. The tests included named-index and
+data-stream rollover checks. The 15 include two Sysmon captures added through a lab overlay
+outside CI. In both captures, the shared Sysmon index stayed fresh while one host's latest
+event was stale and a second host had indexed command lines in 5 of 20 documents. New events
+confirmed freshness recovery for the first host. Updating the mapping and reindexing brought the
+second host to 20 of 20. The OpenSearch source dependency came from a seeded inventory fixture.
+Detector execution was outside the capture.
+
+The development build's saved before and after reports can be inspected and compared offline.
+[Synthetic lab examples](examples/README.md).
+
+## Terminal behavior at scale
+
+The terminal comparison ran 17 synthetic cases per build with inventories of up to 1,000 rules
+or detectors. Elastic used local Elasticsearch and Kibana API fixtures. OpenSearch used a local
+Security Analytics fixture, with required-field and paired ingest-lag evidence unavailable.
+Sentinel used synthetic authentication and an in-memory HTTP transport. The comparison measured
+terminal layout and offline inspection at 56, 80, and 120 columns.
+
+In one 500-rule Elastic case, a stale Sysmon stream accounted for 200 of 235 dead rules. The
+ranked view put that stream first, and the saved report let readers expand all 200 consumers.
+Production query latency, API limits, cloud costs, and coverage need evidence from the live
+deployment. [Large scan example](examples/README.md#one-source-behind-200-failures).
+
 ## Sentinel live conformance
 
-The Sentinel adapter was exercised against a disposable workspace in UK South using a custom
-workspace-scoped reader limited to the operations in the
-[Sentinel credential guide](credentials/sentinel.md). The read-only conformance test is gated by
-`DEADAIR_IT_SENTINEL=1`; it expects pre-seeded fixtures and never creates or changes Azure
-resources.
+The earlier Sentinel conformance runs used disposable workspaces in UK South and a custom
+workspace-scoped reader with the permissions in the [Sentinel credential guide](credentials/sentinel.md).
+Set `DEADAIR_IT_SENTINEL=1` to run the read-only conformance test against pre-seeded fixtures.
 
 The workspace used for the 2026-08-22 pass deliberately included missing, stale, late, and
 incompatible data paths. The recorded scan found them and exited `1`.
 
 On 2026-09-05, a fresh UK South lab tested two synthetic firewall feeds in `CommonSecurityLog`.
 The London feed stopped while the Manchester feed kept the table fresh. Only London exceeded its
-producer threshold; restoring it produced a confirmed recovery in the report diff. A maintenance
+producer threshold. Restoring it produced a confirmed recovery in the report diff. A maintenance
 window suppressed London's alert while retaining the stale observation. The certificate-backed
 reader also passed all three write-denial checks. A separate live exporter run observed quiet feeds
 and cleared both stale gauges after resumed traffic became queryable.
@@ -60,75 +106,73 @@ returned exits `0`, `1` and `2` respectively. Denied access failed the Action ev
 write-denial probes, a two-workspace fleet candidate scan, and Azure CLI session cleanup.
 
 The same table names had different schemas in each workspace. A missing `ClientIP` column and a
-text-valued `DestinationPort` both passed deadair's dependency gate but failed native zero-row query
-checks. Fallback columns and a workspace parser compiled successfully in both workspaces. These
-cases confirm the boundary: Sentinel candidate checks assess dependencies, not full query
-compatibility. The run used synthetic data in one subscription; it did not test Azure Lighthouse
-or GitHub Environment approval rules.
+text-valued `DestinationPort` both passed deadair's dependency gate and failed native zero-row query
+checks. Fallback columns and a workspace parser compiled successfully in both workspaces. Sentinel
+candidate checks assess dependencies. The run used synthetic data in one subscription. Azure
+Lighthouse and GitHub Environment approval rules were outside its scope.
 
-The 2026-08-22 live workspace covered:
+The 2026-08-22 live workspace covered the following.
 
-- enabled Scheduled rules from the stable API and an NRT rule from the preview API;
-- direct local tables, `join`, `union`, `let`, and mixed present/missing inputs;
-- bare and called zero-parameter saved workspace functions plus a closed scalar parameterized
-  function;
-- a literal watchlist, a configured same-subscription workspace, and exact remote Sentinel
-  onboarding before remote table or Logs evidence;
-- a native ASIM call whose semantic `PartialError` remains deliberately unassessed;
-- structural Basic-table to Analytics-summary-table to analytics-rule lineage;
-- a fresh shared network table with a stale Palo Alto Networks/PAN-OS slice isolated by a closed
-  literal filter;
-- a successful native summary run after the current ARM definition became visible, plus an exact
-  20-minute Basic-source to Analytics-output bin and count match;
-- rule-aware zero-row table permission probes;
+- Enabled Scheduled rules from the stable API and an NRT rule from the preview API.
+- Direct local tables, `join`, `union`, `let`, and mixed present and missing inputs.
+- Bare and called zero-parameter saved workspace functions plus a function with a closed scalar
+  argument.
+- A literal watchlist, a configured workspace in the same subscription, and exact remote Sentinel
+  onboarding before remote table or Logs evidence.
+- A native ASIM call that returned a semantic `PartialError`.
+- Structural lineage from a Basic table through an Analytics summary table to an analytics rule.
+- A fresh shared network table with a stale Palo Alto Networks PAN-OS slice isolated by a closed
+  literal filter.
+- A successful native summary run after the current ARM definition became visible, plus an exact
+  20-minute Basic-source to Analytics-output bin and count match.
+- Rule-aware zero-row table permission probes.
 - Scheduled event-time freshness, NRT ingestion-time freshness, and paired
-  `TimeGenerated`/`ingestion_time()` lag samples;
-- explicit incomplete evidence when Scheduled and NRT rules share one source;
-- missing, stale, bounded-empty, Basic-plan, and Auxiliary-plan table cases; and
-- the exact empty installed-package and no-positive-template-link provenance path.
+  `TimeGenerated` and `ingestion_time()` lag samples.
+- Incomplete freshness evidence for a source shared by Scheduled and NRT rules in that build.
+- Missing, stale, bounded-empty, Basic-plan, and Auxiliary-plan table cases.
+- An empty installed-package inventory and no exact template link.
 
-This is the scope of the recorded 2026-08-22 live pass. The certificate-backed scanner also passed
-separate exact `403` checks for alert-rule DELETE, table DELETE, and shared-key POST. The native ASIM
-case intentionally remains unassessed on `PartialError`. The empty Content Hub inventory proves the
-no-link path only; it does not prove a positive installed-package association.
+The certificate-backed scanner also passed separate exact `403` checks for alert-rule DELETE,
+table DELETE, and shared-key POST. The native ASIM case remained unassessed on `PartialError`.
+The empty Content Hub inventory exercised the no-link path.
 
 Separate manual lab checks used a restricted identity that could query one table but not another.
 The permitted scan stayed partial instead of treating the denied table as missing.
 The same lab also exercised candidate gates for Scheduled JSON, NRT JSON, and Azure-Sentinel YAML,
 covering healthy, missing, and deliberately unassessed inputs without installing a rule. Those
-one-off checks are not executed by `TestSentinelReadOnlyLab`. Basic-table Scheduled and NRT rules
-were also accepted while disabled but rejected when enabling them because their queries could not
-execute; the temporary rules were removed without creating an incident.
+checks ran separately from `TestSentinelReadOnlyLab`. Azure accepted disabled Basic-table
+Scheduled and NRT rules and rejected enabling them because their queries could not execute.
+The lab removed the temporary rules without creating an incident.
 
-Run the same read-only conformance test with your own pre-seeded disposable workspace. The test
-requires a certificate-backed scanner identity and deliberately rejects Azure CLI credentials:
+Run the opt-in read-only conformance test against a pre-seeded disposable workspace using a
+certificate-backed scanner identity. The test rejects Azure CLI credentials.
 
 ```sh
 unset AZURE_CLIENT_SECRET
 AZURE_TOKEN_CREDENTIALS=EnvironmentCredential \
-AZURE_TENANT_ID=<tenant-id> \
-AZURE_CLIENT_ID=<scanner-app-client-id> \
+AZURE_TENANT_ID='<tenant-id>' \
+AZURE_CLIENT_ID='<scanner-app-client-id>' \
 AZURE_CLIENT_CERTIFICATE_PATH=/restricted/path/scanner.pem \
-DEADAIR_SENTINEL_SCANNER_CLIENT_ID=<same-scanner-app-client-id> \
+DEADAIR_SENTINEL_SCANNER_CLIENT_ID='<same-scanner-app-client-id>' \
 DEADAIR_IT_SENTINEL=1 \
-DEADAIR_AZURE_SUBSCRIPTION_ID=<subscription-id> \
-DEADAIR_AZURE_RESOURCE_GROUP=<resource-group> \
-DEADAIR_SENTINEL_WORKSPACE=<workspace-resource-name> \
-DEADAIR_SENTINEL_REMOTE_WORKSPACE=<remote-workspace-resource-name> \
+DEADAIR_AZURE_SUBSCRIPTION_ID='<subscription-id>' \
+DEADAIR_AZURE_RESOURCE_GROUP='<resource-group>' \
+DEADAIR_SENTINEL_WORKSPACE='<workspace-resource-name>' \
+DEADAIR_SENTINEL_REMOTE_WORKSPACE='<remote-workspace-resource-name>' \
 go test -tags=integration ./integration -run '^TestSentinelReadOnlyLab$' -v
 ```
 
 See the [integration guide](https://github.com/alephnull-sh/deadair/blob/main/integration/README.md)
 for the scanner identity contract and required fixture names. Authentication uses the
-`EnvironmentCredential` path in `DefaultAzureCredential`; no tenant, subscription, workspace ID, or
-credential is embedded in the test.
+`EnvironmentCredential` path in `DefaultAzureCredential`. The test reads Azure identities and
+settings from its environment.
 
 ## Current limits
 
 ### Microsoft Sentinel
 
-- Sentinel live conformance is manual. A successful run proves the tested workspace and identity,
-  not every Sentinel cloud, region, RBAC layout, or KQL construct.
+- Sentinel live conformance is manual. Its results apply to the tested workspaces, identities,
+  and KQL constructs.
 - The Sentinel GitHub Action reuses a caller-established Azure CLI login through
   `DefaultAzureCredential`. The GitHub-hosted OIDC path was tested with branch-scoped trust in
   Azure public cloud. Other trust policies, clouds and cross-tenant layouts need their own checks.
@@ -139,90 +183,90 @@ credential is embedded in the test.
   Tabular or runtime parameters, dynamic table/watchlist/workspace selection, external data,
   `app()`, `resource()`, ADX/cluster, and ARG remain unassessed. A native ASIM `PartialError` is
   unassessed.
-- Filtered source activity was exercised against a stale Palo Alto Networks/PAN-OS slice while
-  other vendors kept the shared table fresh. It requires one direct local Analytics table
-  followed by a closed, parser-supported literal filter. Escaped and verbatim literals fail closed
-  because their exact KQL value cannot be reconstructed safely. The bounded result is
-  informational and does not replace table-wide health or create a finding. Each rule-filter
-  collection is capped at 20 distinct queries. Tests verify that identical filters share an
-  observation without merging rule identities, clocks or policy thresholds, and that later
-  collections query again. Producer expectations use a separate collection.
-- Summary-rule lineage remains structural ARM metadata. A separate path reads the
-  latest completed `LASummaryLogs` run in a bounded seven-day window for relevant active summary
-  rules, capped at 50 rules per scan. Fixtures reject missing or malformed ARM modification times,
-  runs that predate the current ARM definition, inconsistent native timestamps, invalid
-  provisioning, and invalid schedules. A successful run
-  becomes incomplete once it exceeds its cadence and delay plus the documented eight-hour retry
-  allowance. Failed or overdue runs create `summary-pipeline` findings; the policy decides whether
-  they fail the gate. Recovery requires a new successful run, not a repeated read of an old result.
-  The live lab proved structural lineage, a successful bounded runtime record, and the matching
-  source/output bin under the scanner identity. On 5 September 2026, a second disposable lab
-  removed a summary rule's raw input table, observed a native failed run, then restored the table
-  without changing the summary rule. A newer successful run recovered the finding in ordinary
-  and redacted report diffs; the exporter changed from unhealthy to successful. The successful
-  retry returned zero rows for an older bin, so this test proved runtime recovery, not current
-  output freshness. Overdue-run transitions remain covered by contract tests.
+- Rule-filter activity is advisory. It requires a single direct local Analytics table followed
+  by a supported leading literal filter. Escaped and verbatim literals are ineligible. A
+  collection runs up to 20 distinct queries. Rules can share a query when their source, filter,
+  and clock match, while retaining their own thresholds. Later collections query again.
+  A starvation finding on a parser-proved slice needs fresh evidence for that same slice as
+  part of recovery. Producer expectations have a separate measurement allowance and share the
+  Sentinel Logs request budget.
+- Summary-rule lineage comes from ARM metadata. For up to 50 relevant active summary rules per
+  scan, deadair reads the latest completed `LASummaryLogs` run in a seven-day window. Fixtures
+  reject missing or malformed ARM modification times, runs that predate the current definition,
+  inconsistent native timestamps, invalid provisioning, and invalid schedules. A success becomes
+  incomplete after its cadence plus delay and the eight-hour retry allowance. Failed or overdue
+  runs create `summary-pipeline` findings that policy can gate on. Recovery requires a new
+  successful run. The first live lab
+  verified lineage, a successful run, and matching source and output bins under the scanner
+  identity. On 2026-09-05, a second lab removed a raw input table, observed a failed run, and
+  restored the table without changing the summary rule. A newer successful run cleared the finding
+  in ordinary and redacted diffs and returned the exporter to a successful status. The retry
+  returned zero rows for an older bin, leaving current output freshness unverified. Contract tests
+  cover overdue transitions.
   Azure advanced `LASummaryLogs.RuleLastModifiedTime` between bins while the ARM definition stayed
-  unchanged, so deadair does not present that field as an exact revision ID. It requires the run to
-  start after the ARM modification time and rejects native timestamps that are too old or later
-  than the run.
-  `binDelay` is measured in minutes, matching Azure Monitor's summary-rule scheduling model and
-  the Sentinel portal.
+  unchanged. deadair requires the run to start after the ARM modification time and rejects native
+  timestamps that are too old or later than the run. `binDelay` is measured in minutes.
 - Native-template and Content Hub provenance uses exact IDs and versions and is informational.
   A positive installed-package association has not been tested in a live lab.
-- The configured cross-workspace lab uses two workspaces in one subscription. Cross-tenant Azure
-  Lighthouse behavior has not been proven. Same-subscription source evidence remains conclusive,
-  but scanner access alone cannot prove the creator credential still works across subscriptions.
-  A fixture-tested path accepts only an exact successful `SentinelHealth` event after the latest
-  rule change and within the expected run cadence plus scheduling delay for an eligible installed
-  rule that references another subscription. Candidate, absent, old,
-  ambiguous, mismatched, and non-successful evidence remains unassessed. deadair does not identify
-  tenant boundaries separately, so Azure Lighthouse and other cross-tenant topologies remain
-  unidentified and have not been live-tested. The corroboration path itself has not been tested
-  live.
+- The live cross-workspace lab used two workspaces in one subscription and verified source
+  availability under the scanner identity. For eligible installed rules that reference another
+  subscription, fixtures require an exact successful `SentinelHealth` event after the latest rule
+  change and within the expected run cadence plus scheduling delay. Candidates and rules without
+  a timely, unambiguous matching success remain unassessed. deadair leaves tenant boundaries
+  unidentified. Cross-tenant layouts, including Azure Lighthouse, and the cross-subscription
+  execution check await live validation.
 - Cross-workspace fixture tests require an exact GA `onboardingStates/default` resource before any
   remote table or Logs probe. Missing, denied, malformed, or mismatched onboarding evidence is
-  unavailable. Microsoft's hard limit is 20 workspaces per analytics-rule query; the fixtures pin
-  deadair's conservative choice to count the home workspace, so a verified rule with more than 19
-  distinct remotes is incompatible. Microsoft recommends no more than five total for performance.
-  Azure Monitor separately warns at five workspace regions and blocks a scope spanning 20 or more;
-  fixtures require every workspace location, normalize distinct regions, leave missing location
-  unavailable, and make 20 or more regions incompatible after any alias proof. deadair has no
-  separate five-region finding. Exact onboarding and the two-workspace same-subscription path were
-  tested live; high workspace-count and region-count thresholds remain fixture-tested.
+  unavailable. Microsoft limits an analytics-rule query to 20 workspaces and recommends no more
+  than five for performance. deadair counts the home workspace, so a verified rule with more than
+  19 distinct remotes is incompatible. Azure Monitor warns at five workspace regions and blocks
+  scopes spanning 20 or more. deadair requires all verified workspace locations, normalizes
+  distinct regions, and marks 20 or more incompatible after alias proof. A missing location leaves
+  evidence unavailable. The five-region warning does not create a finding. The lab verified
+  onboarding and two workspaces in one subscription. Fixtures cover the higher thresholds.
 - Basic and Auxiliary tables are reported as incompatible. Required-field and unused-telemetry
   findings are unavailable because Sentinel does not provide authoritative rule field metadata or
   a bounded, authoritative per-table event and storage inventory for this scan.
 
 ### All backends
 
-- The version matrix does not cover every hosted service, SIEM topology, or parser convention.
-- Fleet behavior is lab-tested, but production scan time and API limits depend on the number and
+- A producer's primary clock drives `producer-stale` findings and recovery. A field check and,
+  in Sentinel, a comparison clock are advisory. A policy can reserve 20 producer measurements per
+  scan. Sentinel counts nonempty string representations, and Elastic and OpenSearch count
+  documents with indexed values. Missing schema or unsupported mappings leave coverage unknown.
+  Elastic and OpenSearch verify the mappings on every backing index and recheck stream membership
+  after measurement. They identify consumers of the source and leave feed-specific dependencies
+  unconfirmed. [Configure an expected feed](usage.md#monitor-an-expected-feed).
+- Other hosted services, SIEM topologies, and parser conventions are outside the version matrix.
+- Fleet behavior is lab-tested. Production scan time and API limits depend on the number and
   size of the connected tenants.
 - Low-volume and cadence checks need enough local scan history to establish a useful baseline.
 - Redaction hides rule, source, dependency, lineage, provenance, workspace, watchlist, template, and
-  package identifiers but does not remove sensitive counts, versions, timing, severity, lag, or
-  coverage information. Dependency probe expressions are not serialized.
+  package identifiers. Sensitive counts, versions, timing, severity, lag, and coverage remain
+  visible. Reports omit dependency probe expressions.
 - Results are limited to the rules, sources, fields, and metadata visible to the scan credential.
   A known-good rule and source pair should be checked after changing credentials or scope.
 
 ## Verify a deployment
 
-Create the documented read-only credential, then run:
+Set up a read-only credential and run preflight. Save the first JSON report where only the
+intended operators can read it. [Elastic](credentials/elastic.md) ·
+[OpenSearch](credentials/opensearch.md) · [Microsoft Sentinel](credentials/sentinel.md).
 
 ```sh
 deadair check
-deadair scan --redact --json --json-out deadair-redacted.json --html-out deadair-report.html
+deadair scan --json-out deadair-report.json
+deadair inspect --rule 'KNOWN_GOOD_RULE' deadair-report.json
 ```
 
-When schema visibility and persistent local state are approved:
+To exercise schema drift where supported, pair `--schema` with `--state-file`. Use `--redact` when
+saving reports for authorized sharing.
 
 ```sh
 deadair scan \
   --redact \
   --schema \
   --state-file deadair-state.json \
-  --json \
   --json-out deadair-redacted.json \
   --html-out deadair-report.html
 ```
@@ -232,6 +276,6 @@ source state, and available runtime evidence. If that rule-source pair is wrong,
 scope, namespace selection, or source visibility before relying on the rest of the report.
 
 The exporter binds to `127.0.0.1:9317` by default. Put it behind authenticated scraping before
-exposing it to shared infrastructure. Review redacted output before sharing it; do not put
-unredacted rule, source, field, tenant, workspace, watchlist, parser, summary-rule, template,
-package, or customer names in a public issue.
+exposing it to shared infrastructure. Review output before sharing it. Keep unredacted rule,
+source, field, tenant, workspace, watchlist, parser, summary-rule, template, package, and customer
+names out of public issues.

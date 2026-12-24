@@ -47,23 +47,33 @@ type Store struct {
 // descriptive fields let a later scan report a recovery without retaining a
 // copy of the previous report.
 type FindingState struct {
-	FindingID       string    `json:"finding_id"`
-	ScopeID         string    `json:"scope_id"`
-	FirstSeen       time.Time `json:"first_seen"`
-	LastSeen        time.Time `json:"last_seen"`
-	Occurrences     int       `json:"occurrences"`
-	Active          bool      `json:"active"`
-	Class           string    `json:"class"`
-	Reason          string    `json:"reason,omitempty"`
-	RuleID          string    `json:"rule_id,omitempty"`
-	BackendObjectID string    `json:"backend_object_id,omitempty"`
-	RuleName        string    `json:"rule_name,omitempty"`
-	Severity        string    `json:"severity,omitempty"`
-	Source          string    `json:"source,omitempty"`
-	Dependency      string    `json:"dependency,omitempty"`
-	TargetID        string    `json:"target_id,omitempty"`
-	Instance        string    `json:"instance,omitempty"`
-	Backend         string    `json:"backend,omitempty"`
+	FindingID            string             `json:"finding_id"`
+	ScopeID              string             `json:"scope_id"`
+	FirstSeen            time.Time          `json:"first_seen"`
+	LastSeen             time.Time          `json:"last_seen"`
+	Occurrences          int                `json:"occurrences"`
+	Active               bool               `json:"active"`
+	Class                string             `json:"class"`
+	Reason               string             `json:"reason,omitempty"`
+	RuleID               string             `json:"rule_id,omitempty"`
+	BackendObjectID      string             `json:"backend_object_id,omitempty"`
+	RuleName             string             `json:"rule_name,omitempty"`
+	Severity             string             `json:"severity,omitempty"`
+	Source               string             `json:"source,omitempty"`
+	Dependency           string             `json:"dependency,omitempty"`
+	TargetID             string             `json:"target_id,omitempty"`
+	Instance             string             `json:"instance,omitempty"`
+	Backend              string             `json:"backend,omitempty"`
+	IngestLagBaseline    *IngestLagBaseline `json:"ingest_lag_baseline,omitempty"`
+	PredicateFingerprint string             `json:"predicate_fingerprint,omitempty"`
+}
+
+// IngestLagBaseline describes the source sample and rule tolerance at the
+// last observation of a lag-blind-window finding.
+type IngestLagBaseline struct {
+	WindowSeconds float64  `json:"window_seconds"`
+	MarginSeconds *float64 `json:"margin_seconds"`
+	SampleCount   int      `json:"sample_count"`
 }
 
 // SourceState is the state for one concrete source.

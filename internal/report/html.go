@@ -17,18 +17,11 @@ func htmlCount(n int, singular, plural string) string {
 	return fmt.Sprintf("%d %s", n, plural)
 }
 
-func htmlExitCode(r *Report) int {
-	if r.Scope.Mode == "candidate" {
-		return r.CandidateExitCode()
-	}
-	return r.ExitCode()
-}
-
 func htmlHeadline(r *Report) string {
 	visibleUnmapped := r.VisibleUnmappedRules()
 	sourceFindings := htmlSourceFindings(r)
 	if r.Scope.Mode == "candidate" {
-		switch htmlExitCode(r) {
+		switch r.ExitCode() {
 		case ExitError:
 			return "Candidate assessment is incomplete"
 		case ExitFindings:
@@ -47,7 +40,7 @@ func htmlHeadline(r *Report) string {
 			if len(visibleUnmapped)+len(r.RemoteRules) > 0 {
 				return "Candidate assessment has coverage gaps"
 			}
-			if htmlAdvisoryCount(r) > 0 {
+			if r.SentinelSignalCount() > 0 {
 				return "Candidate passed with advisory signals"
 			}
 			return "Candidate passed the configured gate"
@@ -58,31 +51,21 @@ func htmlHeadline(r *Report) string {
 		return htmlCount(r.Summary.DeadDetections, "detection can't fire", "detections can't fire")
 	case r.Summary.ImpairedDetections > 0:
 		return htmlCount(r.Summary.ImpairedDetections, "detection has reduced visibility", "detections have reduced visibility")
-	case quietProducerCount(r) > 0:
-		return htmlCount(quietProducerCount(r), "expected producer is quiet", "expected producers are quiet")
+	case r.ProducerReviewCount() > 0:
+		return htmlCount(r.ProducerReviewCount(), "feed needs review", "feeds need review")
 	case len(sourceFindings) > 0:
 		return htmlCount(len(sourceFindings), "source needs attention", "sources need attention")
 	case r.ExitCode() == ExitFindings:
 		return "The scan found a live blind spot"
 	case len(r.PartialInputCoverage) > 0:
 		return htmlCount(len(r.PartialInputCoverage), "partial rule input needs review", "partial rule inputs need review")
-	case htmlAdvisoryCount(r) > 0:
-		return htmlCount(htmlAdvisoryCount(r), "advisory signal needs review", "advisory signals need review")
+	case r.SentinelSignalCount() > 0:
+		return htmlCount(r.SentinelSignalCount(), "advisory signal needs review", "advisory signals need review")
 	case len(visibleUnmapped)+len(r.RemoteRules) > 0:
 		return "No confirmed failures, but coverage has gaps"
 	default:
 		return "No gated findings"
 	}
-}
-
-func quietProducerCount(r *Report) int {
-	count := 0
-	for _, p := range r.Producers {
-		if !p.Observation.ExpectedDowntime && (p.Observation.FreshnessStatus == "stale" || p.Observation.FreshnessStatus == "empty") {
-			count++
-		}
-	}
-	return count
 }
 
 func htmlSourceState(s SourceImpact) string {
@@ -102,7 +85,7 @@ func htmlSourceState(s SourceImpact) string {
 }
 
 func htmlGateLabel(r *Report) string {
-	switch htmlExitCode(r) {
+	switch r.ExitCode() {
 	case ExitError:
 		return "Scan incomplete"
 	case ExitFindings:
@@ -113,7 +96,7 @@ func htmlGateLabel(r *Report) string {
 }
 
 func htmlGateClass(r *Report) string {
-	switch htmlExitCode(r) {
+	switch r.ExitCode() {
 	case ExitError:
 		return "incomplete"
 	case ExitFindings:
@@ -121,32 +104,6 @@ func htmlGateClass(r *Report) string {
 	default:
 		return "passed"
 	}
-}
-
-func htmlFreshnessWarnings(r *Report) []RuleSourceFreshness {
-	items := make([]RuleSourceFreshness, 0, len(r.RuleSourceFreshness))
-	for _, item := range r.RuleSourceFreshness {
-		if item.FreshnessStatus == "ok" || item.FreshnessStatus == "maintenance" {
-			continue
-		}
-		items = append(items, item)
-	}
-	return items
-}
-
-func htmlSummaryWarnings(r *Report) []SummaryRuleRun {
-	items := make([]SummaryRuleRun, 0, len(r.SummaryRuleRuns))
-	for _, item := range r.SummaryRuleRuns {
-		if item.HealthStatus == "ok" || (item.HealthStatus == "" && item.Status == "assessed" && strings.EqualFold(item.RunStatus, "Succeeded")) {
-			continue
-		}
-		items = append(items, item)
-	}
-	return items
-}
-
-func htmlAdvisoryCount(r *Report) int {
-	return len(htmlFreshnessWarnings(r)) + len(htmlSummaryWarnings(r))
 }
 
 type htmlSourceFinding struct {
@@ -180,7 +137,7 @@ func htmlSourceFindings(r *Report) []htmlSourceFinding {
 func htmlGateNote(r *Report) string {
 	visibleUnmapped := r.VisibleUnmappedRules()
 	if r.Scope.Mode == "candidate" {
-		switch htmlExitCode(r) {
+		switch r.ExitCode() {
 		case ExitError:
 			return "deadair could not prove every input needed to assess this candidate."
 		case ExitFindings:
@@ -192,7 +149,7 @@ func htmlGateNote(r *Report) string {
 			if count := len(r.PartialInputCoverage); count > 0 {
 				return fmt.Sprintf("No gated candidate findings. Review %s below.", htmlCount(count, "partial input", "partial inputs"))
 			}
-			if count := htmlAdvisoryCount(r); count > 0 {
+			if count := r.SentinelSignalCount(); count > 0 {
 				return fmt.Sprintf("No gated candidate findings. Review %s below.", htmlCount(count, "advisory signal", "advisory signals"))
 			}
 			if count := len(visibleUnmapped) + len(r.RemoteRules); count > 0 {
@@ -201,7 +158,7 @@ func htmlGateNote(r *Report) string {
 			return "No gated candidate findings."
 		}
 	}
-	if htmlExitCode(r) == ExitFindings {
+	if r.ExitCode() == ExitFindings {
 		if r.Policy != nil && r.Summary.GatedFindings > 0 {
 			return htmlCount(r.Summary.GatedFindings, "finding is configured to fail this scan.", "findings are configured to fail this scan.")
 		}
@@ -213,7 +170,7 @@ func htmlGateNote(r *Report) string {
 	if count := len(r.PartialInputCoverage); count > 0 {
 		return fmt.Sprintf("No gated findings. Review %s below.", htmlCount(count, "partial rule input", "partial rule inputs"))
 	}
-	if count := htmlAdvisoryCount(r); count > 0 {
+	if count := r.SentinelSignalCount(); count > 0 {
 		return fmt.Sprintf("No gated findings. Review %s below.", htmlCount(count, "advisory signal", "advisory signals"))
 	}
 	if count := len(visibleUnmapped) + len(r.RemoteRules); count > 0 {
@@ -265,23 +222,6 @@ func htmlTime(value *time.Time) string {
 		return "Not observed"
 	}
 	return value.UTC().Format("2 Jan 2006, 15:04 UTC")
-}
-
-func htmlDuration(seconds float64) string {
-	if seconds <= 0 {
-		return "0s"
-	}
-	d := time.Duration(seconds) * time.Second
-	if d >= 24*time.Hour && d%(24*time.Hour) == 0 {
-		return fmt.Sprintf("%dd", d/(24*time.Hour))
-	}
-	if d >= time.Hour && d%time.Hour == 0 {
-		return fmt.Sprintf("%dh", d/time.Hour)
-	}
-	if d >= time.Minute && d%time.Minute == 0 {
-		return fmt.Sprintf("%dm", d/time.Minute)
-	}
-	return d.String()
 }
 
 func htmlAgo(value *time.Time, now time.Time) string {
@@ -421,7 +361,7 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 		}
 		return fmt.Sprintf("%.2f", *v)
 	},
-	"duration": htmlDuration,
+	"duration": FormatDuration,
 	"integer": func(value *int64) string {
 		if value == nil {
 			return "-"
@@ -448,9 +388,8 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 	"gateNote":             htmlGateNote,
 	"count":                htmlCount,
 	"sourceState":          htmlSourceState,
-	"advisoryCount":        htmlAdvisoryCount,
-	"freshnessWarnings":    htmlFreshnessWarnings,
-	"summaryWarnings":      htmlSummaryWarnings,
+	"freshnessWarnings":    (*Report).FilteredWarnings,
+	"summaryWarnings":      (*Report).SummaryWarnings,
 	"sourceFindings":       htmlSourceFindings,
 	"human":                htmlHumanLabel,
 	"time":                 htmlTime,
@@ -806,7 +745,7 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 
     <div class="metrics">
       <div class="metric"><span>Enabled detections</span><strong>{{.Summary.EnabledRules}}</strong></div>
-      <div class="metric"><span>Sources checked</span><strong>{{.Summary.Sources}}</strong></div>
+      <div class="metric"><span>{{if or .Scope.Include .Scope.Exclude}}Sources listed{{else}}Sources checked{{end}}</span><strong>{{.Summary.Sources}}</strong></div>
       {{if .Summary.DeadDetections}}<div class="metric metric-alert"><span>Can't fire</span><strong>{{.Summary.DeadDetections}}</strong></div>{{end}}
       {{if .Summary.ImpairedDetections}}<div class="metric metric-warn"><span>Reduced visibility</span><strong>{{.Summary.ImpairedDetections}}</strong></div>{{end}}
       {{if .Summary.DegradedSources}}<div class="metric metric-alert"><span>Degraded sources</span><strong>{{.Summary.DegradedSources}}</strong></div>{{end}}
@@ -814,6 +753,7 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
       {{if .Summary.VolumeLowSources}}<div class="metric metric-warn"><span>Low-volume sources</span><strong>{{.Summary.VolumeLowSources}}</strong></div>{{end}}
       {{if .Summary.SchemaDriftSources}}<div class="metric metric-warn"><span>Schema changes</span><strong>{{.Summary.SchemaDriftSources}}</strong></div>{{end}}
     </div>
+    {{if or .Scope.Include .Scope.Exclude}}<p class="policy-note">Source filters limit this list. Rule checks can use inputs outside it.</p>{{end}}
     <nav class="report-nav" aria-label="Report sections">
       {{if or .DeadDetections .ImpairedDetections .PartialInputCoverage $unmappedRules .RemoteRules $freshnessWarnings $summaryWarnings $sourceFindings}}<a href="#attention-heading">Findings</a>{{end}}
       {{if .Producers}}<a href="#producers-heading">Producers</a>{{end}}
@@ -952,19 +892,24 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
   {{if .Producers}}
   <section aria-labelledby="producers-heading">
     <div class="section-heading"><h2 id="producers-heading">Expected producers</h2><span class="count">{{len .Producers}} configured</span></div>
-    {{range .Producers}}
-    <details class="evidence-panel" {{if ne .Observation.FreshnessStatus "ok"}}open{{end}}>
-      <summary class="detail-summary"><span>{{.ID}} · {{.Source}}</span><span class="badge status-{{if .Observation.ExpectedDowntime}}maintenance{{else}}{{.Observation.FreshnessStatus}}{{end}}">{{human .Observation.FreshnessStatus}}{{if .Observation.ExpectedDowntime}} · maintenance{{end}}</span></summary>
+    {{range .ProducerInvestigations}}
+    <details class="evidence-panel" {{if .NeedsReview}}open{{end}}>
+      <summary class="detail-summary"><span>{{.ID}} · {{.Source}}</span><span>{{with .FieldPresence}}<span class="badge status-{{if eq .Verdict "within_threshold"}}ok{{else}}unknown{{end}}">{{.FieldStatus}}</span> {{end}}<span class="badge status-{{if .Observation.ExpectedDowntime}}maintenance{{else}}{{.Observation.FreshnessStatus}}{{end}}">Freshness · {{human .Observation.FreshnessStatus}}{{if .Observation.ExpectedDowntime}} · maintenance{{end}}</span></span></summary>
       <div class="evidence-body">
-        <p>Expected at least once every {{duration .MaxStaleSeconds}}. {{human .Observation.Basis}}: {{if .Observation.LastEvent}}{{duration .Observation.AgeSeconds}} ago.{{else if .Observation.AgeLowerBound}}no event in the measured {{duration .Observation.WindowSeconds}}.{{else}}no usable timestamp was returned.{{end}}</p>
-        {{if .Observation.ExpectedDowntime}}<p>Maintenance is suppressing the alert. The observation is unchanged.</p>{{end}}
+        {{if .Explanation}}<p><strong>{{.Explanation}}</strong></p>{{end}}
+        <p>Expected at least once every {{duration .MaxStaleSeconds}} by {{human .Observation.Basis}}. {{if .Observation.LastEvent}}Last observed {{time .Observation.LastEvent}}.{{else if .Observation.AgeLowerBound}}No match in the measured {{duration .Observation.WindowSeconds}}.{{else}}No usable timestamp was returned.{{end}}</p>
+        {{with .Comparison}}<p>Comparison only · {{human .Basis}} · {{human .FreshnessStatus}}{{if .LastEvent}} · {{time .LastEvent}}{{else if .AgeLowerBound}} · no match in {{duration .WindowSeconds}}{{else if .Detail}} · {{.Detail}}{{end}}</p>{{end}}
+        {{with .Table}}<p>Whole source · {{human .Basis}} · {{human .FreshnessStatus}}{{if .LastEvent}} · {{time .LastEvent}}{{end}}</p>{{end}}
+        {{with .FieldPresence}}<p><strong>Advisory</strong> · {{.FieldSummary}}{{if .Detail}} {{.Detail}}{{end}}</p>{{end}}
+        {{with .Recovery}}<p>Recovery confirmed · <code>{{.ID}}</code></p>{{end}}
+        {{with .Finding}}<p>{{if .Suppressed}}Suppressed{{else if and .Accepted (eq .Accepted.Status "active")}}Accepted{{else if .Gates}}Gated{{else}}Observed{{end}} · <code>{{.ID}}</code></p>{{end}}
         {{if .Owner}}<p>Owner: {{.Owner}}{{if .Runbook}} · <a href="{{.Runbook}}" rel="noreferrer">Runbook</a>{{end}}</p>{{else}}{{if .Runbook}}<p><a href="{{.Runbook}}" rel="noreferrer">Runbook</a></p>{{end}}{{end}}
         {{if .ConfirmedDetections}}
-        <h3>Detections that require this producer</h3>
+        <h3>Detections that filter on this feed</h3>
         <ul>{{range .ConfirmedDetections}}<li><span class="badge severity-{{.Severity}}">{{.Severity}}</span> {{if .URL}}<a href="{{.URL}}" rel="noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{end}}</ul>
         {{else}}<p>No detection filter was proved to require this producer.</p>{{end}}
-        {{if .OtherTableConsumers}}<details><summary>{{count (len .OtherTableConsumers) "other detection reads this table" "other detections read this table"}}</summary><p>Their dependency on this producer has not been established.</p><ul>{{range .OtherTableConsumers}}<li>{{.Name}}</li>{{end}}</ul></details>{{end}}
-        {{if or (eq .Observation.FreshnessStatus "stale") (eq .Observation.FreshnessStatus "empty")}}<p class="action">First check: look for delivery errors on this producer's sender and collector.</p>{{end}}
+        {{if .OtherTableConsumers}}<details><summary>{{count (len .OtherTableConsumers) "other detection reads this source" "other detections read this source"}}</summary><p>These rules may use different feeds.</p><ul>{{range .OtherTableConsumers}}<li>{{.Name}}</li>{{end}}</ul></details>{{end}}
+        {{if .Check}}<p class="action">{{.Check}}</p>{{end}}
         {{if .Observation.Detail}}<p class="count">{{.Observation.Detail}}</p>{{end}}
       </div>
     </details>

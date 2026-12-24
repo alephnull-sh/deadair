@@ -1,0 +1,2 @@
+# Keep the generated 500-rule report out of expanded GitHub diffs.
+/docs/examples/scale/scan.json linguist-generated=true

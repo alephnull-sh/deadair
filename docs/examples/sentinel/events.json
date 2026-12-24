@@ -1,0 +1,34 @@
+[
+  {
+    "TimeGenerated": "2026-12-24T10:12:22Z",
+    "DeviceName": "fw-lon-01",
+    "DeviceVendor": "Palo Alto Networks",
+    "DeviceProduct": "PAN-OS",
+    "DeviceVersion": "11.1",
+    "DeviceAction": "deny",
+    "Activity": "TRAFFIC",
+    "DeviceEventClassID": "TRAFFIC",
+    "Protocol": "TCP",
+    "SourceIP": "192.0.2.1",
+    "DestinationIP": "198.51.100.1",
+    "DestinationPort": 443,
+    "SourcePort": 49200,
+    "LogSeverity": "Low"
+  },
+  {
+    "TimeGenerated": "2026-12-24T11:07:25Z",
+    "DeviceName": "fw-dub-01",
+    "DeviceVendor": "Palo Alto Networks",
+    "DeviceProduct": "PAN-OS",
+    "DeviceVersion": "11.1",
+    "DeviceAction": "deny",
+    "Activity": "TRAFFIC",
+    "DeviceEventClassID": "TRAFFIC",
+    "Protocol": "TCP",
+    "SourceIP": "",
+    "DestinationIP": "198.51.100.2",
+    "DestinationPort": 443,
+    "SourcePort": 49219,
+    "LogSeverity": "Low"
+  }
+]

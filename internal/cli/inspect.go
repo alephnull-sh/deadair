@@ -46,6 +46,9 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 	source := fs.String("source", "", "exact source name to investigate")
 	producer := fs.String("producer", "", "expected producer ID to investigate")
 	rule := fs.String("rule", "", "rule ID or exact rule name to investigate")
+	all := fs.Bool("all", false, "show all source and feed records")
+	verbose := fs.Bool("verbose", false, "expand the selected view, or show all records without a filter")
+	fs.BoolVar(verbose, "v", false, "alias for --verbose")
 	instance := fs.String("instance", "", "instance name in a saved fleet report")
 	links := fs.Bool("links", false, "include native SIEM and runbook links")
 	fs.Usage = func() { inspectUsage(stderr) }
@@ -58,7 +61,7 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 			filters++
 		}
 	}
-	if fs.NArg() != 1 || filters > 1 {
+	if fs.NArg() != 1 || filters > 1 || (*all && filters > 0) {
 		fs.Usage()
 		return report.ExitError
 	}
@@ -118,6 +121,21 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "deadair: this report does not contain the requested instance")
 		return report.ExitError
 	}
+	ruleView := terminalView{w: stdout}
+	if *rule != "" {
+		if *links {
+			ruleView.colors = supportsColor(stdout)
+		} else if interactiveOutput(stdout) {
+			ruleView = newTerminalView(stdout)
+		}
+	}
+	printHeaderLine := func(line string) {
+		if ruleView.width > 0 {
+			ruleView.heading(line, "", "")
+		} else {
+			fmt.Fprintln(stdout, line)
+		}
+	}
 	headerPrinted := false
 	printHeader := func() {
 		if headerPrinted {
@@ -125,31 +143,62 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 		}
 		headerPrinted = true
 		if r.Instance != "" && (saved.SchemaVersion == report.FleetReportSchemaVersion || !strings.EqualFold(r.Instance, r.Backend)) {
-			fmt.Fprintf(stdout, "Instance: %s\n", terminalText(r.Instance))
+			printHeaderLine("Instance: " + terminalText(r.Instance))
 		}
 		if !r.GeneratedAt.IsZero() {
-			fmt.Fprintf(stdout, "Saved scan · %s · %s\n", terminalText(r.Backend), r.GeneratedAt.UTC().Format("2 Jan 2006, 15:04 UTC"))
+			printHeaderLine("Saved scan · " + terminalText(r.Backend) + " · " + r.GeneratedAt.UTC().Format("2 Jan 2006, 15:04 UTC"))
 		}
 	}
 	found := false
 	var suggestions []string
+	if filters == 0 && !*all && !*verbose && !*links {
+		if r.Backend == "" && r.GeneratedAt.IsZero() && len(r.SourceImpacts)+len(r.Producers)+len(r.DeadDetections)+len(r.UnmappedRules)+len(r.RemoteRules)+len(r.ImpairedDetections) == 0 {
+			fmt.Fprintln(stderr, "deadair: no scan evidence in this report")
+			return report.ExitError
+		}
+		if interactiveOutput(stdout) {
+			printTerminalOverview(stdout, r, fs.Arg(0), *instance)
+			return report.ExitHealthy
+		}
+		printHeader()
+		printSavedOverview(stdout, r)
+		return report.ExitHealthy
+	}
 	if *rule != "" {
-		found, suggestions = inspectRules(stdout, printHeader, r, *rule, *links)
+		found, suggestions = inspectRules(ruleView, printHeader, r, *rule, *links)
 	} else {
+		exact := false
+		var sourceView terminalView
+		var expandSource string
+		if *source != "" && !*links && interactiveOutput(stdout) {
+			sourceView = newTerminalView(stdout)
+			if !*verbose {
+				expandSource = sourceReaderExpansion(r.SourceImpacts, fs.Arg(0), *instance, *source, sourceView.width)
+			}
+		}
+		renderSource := func(item report.SourceImpact) {
+			if sourceView.w != nil {
+				if expandSource == "" {
+					printTerminalSource(sourceView, r, item)
+				} else {
+					printTerminalSourceReaders(sourceView, r, item, expandSource)
+				}
+			} else {
+				printHeader()
+				printSourceImpact(stdout, item, 0, *links)
+			}
+		}
 		if *producer == "" {
-			exact := false
 			for _, item := range r.SourceImpacts {
 				if *source == "" || item.Source == *source {
-					printHeader()
-					printSourceImpact(stdout, item, 0, *links)
+					renderSource(item)
 					found, exact = true, true
 				}
 			}
 			if !exact && *source != "" {
 				for _, item := range r.SourceImpacts {
 					if strings.EqualFold(item.Source, *source) {
-						printHeader()
-						printSourceImpact(stdout, item, 0, *links)
+						renderSource(item)
 						found = true
 					}
 				}
@@ -163,16 +212,42 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		if *source == "" {
-			for _, item := range r.Producers {
-				if *producer != "" && item.ID != *producer && !strings.EqualFold(item.ID, *producer) {
-					continue
+		feedHeading := false
+		for _, item := range r.ProducerInvestigations() {
+			if *source != "" {
+				if item.Source == *source || (!exact && strings.EqualFold(item.Source, *source)) {
+					if sourceView.w != nil {
+						if !feedHeading {
+							if !found {
+								sourceView.header("", "", item.Source, terminalContext(r, scanTimeUTC(r)))
+							}
+							sourceView.section("Expected feeds", "")
+							feedHeading = true
+						}
+						printSourceFeed(sourceView, item)
+					} else {
+						printHeader()
+						printFeedBrief(stdout, item, true)
+					}
+					found = true
 				}
-				printHeader()
-				printProducer(stdout, item, true, *links)
+			} else if *producer == "" || strings.EqualFold(item.ID, *producer) {
+				if *producer != "" && !*links && interactiveOutput(stdout) {
+					printTerminalFeedDetail(stdout, r, item)
+				} else {
+					printHeader()
+					printProducerInvestigation(stdout, item, true, *links)
+				}
 				found = true
+			} else if len(suggestions) < 5 && strings.Contains(strings.ToLower(item.ID), strings.ToLower(*producer)) {
+				suggestions = append(suggestions, terminalText(item.ID))
 			}
 		}
+	}
+	if filters == 0 && r.SentinelSignalCount() > 0 {
+		printHeader()
+		printSentinelSignals(stdout, r, len(r.RuleSourceFreshness)+len(r.SummaryRuleRuns))
+		found = true
 	}
 	if !found {
 		fmt.Fprintln(stderr, "deadair: no matching investigation record; check the name or create a new scan report")
@@ -184,26 +259,51 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func sourceReaderExpansion(sources []report.SourceImpact, path, instance, name string, width int) string {
+	exact, folded := 0, 0
+	selected := name
+	for _, source := range sources {
+		switch {
+		case source.Source == name:
+			exact++
+		case strings.EqualFold(source.Source, name):
+			folded++
+			selected = source.Source
+		}
+	}
+	switch {
+	case exact == 1:
+		selected = name
+	case exact > 0 || folded != 1:
+		return ""
+	}
+	command := inspectCommand(path, instance, "--verbose --source", selected)
+	if terminalColumns(command) > width {
+		command = inspectCommand(path, instance, "-v --source", selected)
+	}
+	return command
+}
+
 type ruleInspection struct {
-	key         string
-	ruleID      string
-	objectID    string
-	name        string
-	severity    string
-	status      string
-	statusColor string
-	url         string
-	dead        *report.DeadDetection
-	impaired    *report.ImpairedDetection
-	unmapped    *report.RuleRef
-	remote      *report.RuleRef
-	resolutions []backend.InputResolution
-	fields      *report.RequiredFieldAssessment
-	deps        []report.DependencyEvidence
-	provenance  []report.RuleProvenance
-	slices      []report.RuleSourceFreshness
-	partials    []report.PartialInputCoverage
-	sources     []string
+	ruleID       string
+	objectID     string
+	name         string
+	severity     string
+	status       string
+	statusColor  string
+	url          string
+	dead         *report.DeadDetection
+	impaired     *report.ImpairedDetection
+	unmapped     *report.RuleRef
+	remote       *report.RuleRef
+	resolutions  []backend.InputResolution
+	fields       *report.RequiredFieldAssessment
+	deps         []report.DependencyEvidence
+	provenance   []report.RuleProvenance
+	slices       []report.RuleSourceFreshness
+	partials     []report.PartialInputCoverage
+	sources      []string
+	sourceClocks map[string]backend.FreshnessBasis
 }
 
 func matchesRuleQuery(query string, fold bool, values ...string) bool {
@@ -271,7 +371,7 @@ func collectRuleSuggestions(r *report.Report, query string) []string {
 	return out
 }
 
-func inspectRules(w io.Writer, printHeader func(), r *report.Report, query string, links bool) (bool, []string) {
+func inspectRules(v terminalView, printHeader func(), r *report.Report, query string, links bool) (bool, []string) {
 	collect := func(fold bool) ([]string, map[string]*ruleInspection) {
 		var order []string
 		byKey := make(map[string]*ruleInspection)
@@ -297,7 +397,7 @@ func inspectRules(w io.Writer, printHeader func(), r *report.Report, query strin
 			key := canonicalRuleKey(ruleID, id, name)
 			item, ok := byKey[key]
 			if !ok {
-				item = &ruleInspection{key: key, status: "ok", statusColor: "32"}
+				item = &ruleInspection{status: "ok", statusColor: toneGood, sourceClocks: make(map[string]backend.FreshnessBasis)}
 				byKey[key] = item
 				order = append(order, key)
 			}
@@ -319,7 +419,7 @@ func inspectRules(w io.Writer, printHeader func(), r *report.Report, query strin
 			d := &r.DeadDetections[i]
 			if matchesRuleQuery(query, fold, d.RuleID, d.ID, d.BackendObjectID, d.Name) {
 				item := ensure(d.RuleID, d.ID, d.BackendObjectID, d.Name, d.Severity)
-				item.status, item.statusColor, item.dead = "cannot fire", "31", d
+				item.status, item.statusColor, item.dead = "cannot fire", toneFailure, d
 			}
 		}
 		for i := range r.ImpairedDetections {
@@ -327,7 +427,7 @@ func inspectRules(w io.Writer, printHeader func(), r *report.Report, query strin
 			if matchesRuleQuery(query, fold, d.RuleID, d.ID, d.BackendObjectID, d.Name) {
 				item := ensure(d.RuleID, d.ID, d.BackendObjectID, d.Name, d.Severity)
 				if item.dead == nil {
-					item.status, item.statusColor = "reduced visibility", "33"
+					item.status, item.statusColor = "reduced visibility", toneWarning
 				}
 				item.impaired = d
 			}
@@ -337,7 +437,7 @@ func inspectRules(w io.Writer, printHeader func(), r *report.Report, query strin
 			if matchesRuleQuery(query, fold, u.RuleID, u.ID, u.BackendObjectID, u.Name) {
 				item := ensure(u.RuleID, u.ID, u.BackendObjectID, u.Name, u.Severity)
 				if item.dead == nil && item.impaired == nil {
-					item.status, item.statusColor = "assessment incomplete", "33"
+					item.status, item.statusColor = "assessment incomplete", toneWarning
 				}
 				item.unmapped = u
 			}
@@ -347,53 +447,51 @@ func inspectRules(w io.Writer, printHeader func(), r *report.Report, query strin
 			if matchesRuleQuery(query, fold, rem.RuleID, rem.ID, rem.BackendObjectID, rem.Name) {
 				item := ensure(rem.RuleID, rem.ID, rem.BackendObjectID, rem.Name, rem.Severity)
 				if item.dead == nil && item.impaired == nil && item.unmapped == nil {
-					item.status, item.statusColor = "remote dependency", "33"
+					item.status, item.statusColor = "remote dependency", toneWarning
 				}
 				item.remote = rem
 			}
 		}
 		for _, s := range r.SourceImpacts {
 			for _, c := range s.Detections {
-				if matchesRuleQuery(query, fold, c.RuleID, c.Name) || aliasKey["id:"+c.RuleID] != "" || aliasKey["name:"+c.Name] != "" {
-					if !matchesRuleQuery(query, fold, c.RuleID, c.Name) {
-						key := aliasKey["id:"+c.RuleID]
-						if key == "" {
-							key = aliasKey["name:"+c.Name]
-						}
-						if key == "" {
-							continue
-						}
-					}
-					item := ensure(c.RuleID, "", "", c.Name, c.Severity)
-					if item.url == "" && c.URL != "" {
-						item.url = c.URL
-					}
-					item.addSource(s.Source)
+				knownID := aliasKey["id:"+c.RuleID] != "" || aliasKey["id:"+c.BackendObjectID] != ""
+				knownName := c.RuleID == "" && c.BackendObjectID == "" && aliasKey["name:"+c.Name] != ""
+				if !matchesRuleQuery(query, fold, c.RuleID, c.BackendObjectID, c.Name) && !knownID && !knownName {
+					continue
+				}
+				item := ensure(c.RuleID, "", c.BackendObjectID, c.Name, c.Severity)
+				if item.status == "ok" && c.Status == "unassessed" {
+					item.status, item.statusColor = "assessment incomplete", toneWarning
+				}
+				if item.url == "" {
+					item.url = c.URL
+				}
+				item.addSource(s.Source)
+				if c.Basis != "" {
+					item.sourceClocks[s.Source] = c.Clock()
 				}
 			}
 		}
 
-		knownOrMatches := func(values ...string) *ruleInspection {
-			if matchesRuleQuery(query, fold, values...) {
-				return ensure(firstNonEmpty(values[0], ""), firstNonEmpty(values[1], ""), firstNonEmpty(values[2], ""), firstNonEmpty(values[3], ""), firstNonEmpty(values[4], ""))
+		knownOrMatches := func(ruleID, id, objectID, name, severity string) *ruleInspection {
+			if matchesRuleQuery(query, fold, ruleID, id, objectID, name, severity) {
+				return ensure(ruleID, id, objectID, name, severity)
 			}
-			for _, candidate := range values[:3] {
+			for _, candidate := range []string{ruleID, id, objectID} {
 				if candidate != "" {
 					if key := aliasKey["id:"+candidate]; key != "" {
 						return byKey[key]
 					}
 				}
 			}
-			if values[3] != "" {
-				if key := aliasKey["name:"+values[3]]; key != "" {
-					return byKey[key]
-				}
+			if ruleID == "" && id == "" && objectID == "" && name != "" {
+				return byKey[aliasKey["name:"+name]]
 			}
 			return nil
 		}
 
 		for _, res := range r.InputResolutions {
-			if item := knownOrMatches(res.LogicalRuleID, res.RuleID, "", "", ""); item != nil {
+			if item := knownOrMatches(res.LogicalRuleID, res.RuleID, res.BackendObjectID, "", ""); item != nil {
 				item.resolutions = append(item.resolutions, res)
 				for _, src := range res.ResolvedSources {
 					item.addSource(src)
@@ -445,8 +543,10 @@ func inspectRules(w io.Writer, printHeader func(), r *report.Report, query strin
 		healthByName[s.Name] = s
 	}
 	printHeader()
+	feeds := r.ProducerInvestigations()
 	for _, key := range order {
-		printRuleInspection(w, byKey[key], sourceByName, healthByName, links)
+		printRuleInspection(v, byKey[key], sourceByName, healthByName, r.Backend == "sentinel", links)
+		printRuleFeeds(v, byKey[key], feeds)
 	}
 	return true, nil
 }
@@ -489,27 +589,103 @@ func (ri *ruleInspection) addSource(source string) {
 	ri.sources = append(ri.sources, source)
 }
 
-func sourceHealthNote(name string, impacts map[string]report.SourceImpact, health map[string]report.SourceHealth) string {
-	if imp, ok := impacts[name]; ok {
-		for _, obs := range imp.Freshness {
-			if obs.AgeSeconds > 0 && obs.FreshnessStatus != "" {
-				return fmt.Sprintf("%s, %s old", obs.FreshnessStatus, humanDuration(obs.AgeSeconds))
+func sourceHealthNote(basis backend.FreshnessBasis, impact report.SourceImpact, health report.SourceHealth, sentinel bool) (note string, incomplete bool) {
+	if health.Status == "empty" && health.Docs == 0 {
+		return "empty", false
+	}
+	if basis == backend.FreshnessUnsupported {
+		return "timestamp override unassessed", true
+	}
+	observations := len(impact.Freshness)
+	if basis != "" && (sentinel || basis != backend.FreshnessEventTime || observations > 1 ||
+		observations == 1 && impact.Freshness[0].Basis != "" && impact.Freshness[0].Clock() != basis) {
+		hasClockEvidence := false
+		for _, obs := range impact.Freshness {
+			if obs.Clock() == basis {
+				note := ruleFreshnessNote(obs.Status, obs.FreshnessStatus, obs.AgeSeconds, obs.AgeLowerBound, obs.Detail, freshnessEventLabel(basis))
+				return freshnessClockLabel(basis) + " · " + note, obs.Status != "" && obs.Status != backend.EvidenceAssessed
 			}
-			if obs.FreshnessStatus != "" {
-				return obs.FreshnessStatus
-			}
+			hasClockEvidence = hasClockEvidence || obs.Basis != ""
 		}
-		if imp.Status != "" {
-			return imp.Status
+		// Summary-only reports may omit all per-clock observations.
+		return freshnessClockLabel(basis) + " · freshness unavailable in saved report", hasClockEvidence
+	}
+	if observations > 1 {
+		return "rule freshness clock unavailable in saved report", false
+	}
+	for _, obs := range impact.Freshness {
+		if sentinel {
+			note := ruleFreshnessNote(obs.Status, obs.FreshnessStatus, obs.AgeSeconds, obs.AgeLowerBound, obs.Detail, freshnessEventLabel(obs.Basis))
+			if obs.Basis != "" {
+				return "table " + freshnessClockLabel(obs.Basis) + " · " + note, false
+			}
+			return note, false
+		}
+		if obs.Status != "" && obs.Status != backend.EvidenceAssessed {
+			note := ruleFreshnessNote(obs.Status, obs.FreshnessStatus, obs.AgeSeconds, obs.AgeLowerBound, obs.Detail, freshnessEventLabel(obs.Basis))
+			return note, basis != "" && obs.Clock() == basis
+		}
+		if obs.FreshnessStatus != "" {
+			return legacyFreshnessNote(obs.FreshnessStatus, obs.AgeSeconds, obs.AgeLowerBound), false
 		}
 	}
-	if h, ok := health[name]; ok && h.Status != "" {
-		if h.AgeSeconds > 0 {
-			return fmt.Sprintf("%s, %s old", h.Status, humanDuration(h.AgeSeconds))
-		}
-		return h.Status
+	if health.Status != "" {
+		return legacyFreshnessNote(health.Status, health.AgeSeconds, health.AgeLowerBound), false
 	}
-	return ""
+	if sentinel && impact.Status == "" {
+		return "freshness unavailable in saved report", false
+	}
+	return impact.Status, false
+}
+
+func legacyFreshnessNote(status string, ageSeconds float64, lowerBound bool) string {
+	if lowerBound {
+		return ruleFreshnessNote("", status, ageSeconds, true, "", "event")
+	}
+	if ageSeconds > 0 {
+		return fmt.Sprintf("%s, %s old", status, humanDuration(ageSeconds))
+	}
+	return status
+}
+
+func ruleFreshnessNote(evidence backend.EvidenceStatus, status string, ageSeconds float64, lowerBound bool, detail, event string) string {
+	if evidence != "" && evidence != backend.EvidenceAssessed {
+		note := "freshness " + string(evidence)
+		if detail != "" {
+			note += " · " + detail
+		}
+		return note
+	}
+	if status == "" || status == "unknown" {
+		return "freshness unknown"
+	}
+	if ageSeconds <= 0 {
+		return status
+	}
+	if lowerBound {
+		return fmt.Sprintf("%s, no %s observed for at least %s", status, event, humanDuration(ageSeconds))
+	}
+	return fmt.Sprintf("%s, latest %s is %s old", status, event, humanDuration(ageSeconds))
+}
+
+func freshnessClockLabel(basis backend.FreshnessBasis) string {
+	switch basis {
+	case backend.FreshnessIngestionFallback:
+		return "event.ingested with @timestamp fallback"
+	case backend.FreshnessUnsupported:
+		return "unsupported timestamp override"
+	}
+	return strings.ReplaceAll(string(basis), "_", " ")
+}
+
+func freshnessEventLabel(basis backend.FreshnessBasis) string {
+	if basis == backend.FreshnessIngestionFallback {
+		return "matching timestamp"
+	}
+	if basis == backend.FreshnessIngestionTime {
+		return "arrival"
+	}
+	return "event"
 }
 
 func humanDependencyKind(kind string) string {
@@ -538,35 +714,78 @@ func humanProvenanceKind(kind string) string {
 	}
 }
 
-func printRuleInspection(w io.Writer, ri *ruleInspection, impacts map[string]report.SourceImpact, health map[string]report.SourceHealth, links bool) {
+func printInvestigationHeading(v terminalView, left, leftTone, separator, right, rightTone string) {
+	left, right = terminalText(left), terminalText(right)
+	fmt.Fprintln(v.w)
+	if v.width == 0 || terminalColumns(left)+terminalColumns(separator)+terminalColumns(right) <= v.width {
+		fmt.Fprintln(v.w, applyColor(v.colors, leftTone, left)+separator+applyColor(v.colors, rightTone, right))
+		return
+	}
+	v.heading(left, leftTone, "")
+	v.heading(right, rightTone, "")
+}
+
+func printInvestigationParagraph(v terminalView, value string) {
+	if v.width == 0 {
+		printParagraph(v.w, "  ", value)
+		return
+	}
+	value = terminalText(value)
+	indent := min(2, v.width-1)
+	if strings.HasPrefix(value, "deadair ") || strings.HasPrefix(value, "./deadair ") {
+		indent = min(indent, max(0, v.width-terminalColumns(value)))
+		fmt.Fprintln(v.w, strings.Repeat(" ", indent)+value)
+		return
+	}
+	for _, word := range strings.Fields(value) {
+		if columns := terminalColumns(word); columns <= v.width {
+			indent = min(indent, v.width-columns)
+		}
+	}
+	for _, line := range terminalWrap(value, v.width-indent) {
+		fmt.Fprintln(v.w, strings.Repeat(" ", indent)+line)
+	}
+}
+
+func printRuleInspection(v terminalView, ri *ruleInspection, impacts map[string]report.SourceImpact, health map[string]report.SourceHealth, sentinel, links bool) {
+	paragraph := func(value string) { printInvestigationParagraph(v, value) }
+	status, statusColor := ri.status, ri.statusColor
+	sourceNotes := make(map[string]string, len(ri.sources))
+	for _, source := range ri.sources {
+		note, incomplete := sourceHealthNote(ri.sourceClocks[source], impacts[source], health[source], sentinel)
+		sourceNotes[source] = note
+		if status == "ok" && incomplete {
+			status, statusColor = "assessment incomplete", toneWarning
+		}
+	}
 	title := ri.name
 	if title == "" {
 		title = ri.ruleID
 	}
-	fmt.Fprintf(w, "\n%s — %s\n", color(w, "1", terminalText(title)), color(w, ri.statusColor, terminalText(ri.status)))
+	printInvestigationHeading(v, title, toneNeutral, " — ", status, statusColor)
 	switch {
 	case ri.severity != "" && ri.ruleID != "":
-		printParagraph(w, "  ", fmt.Sprintf("[%s] Rule ID: %s", strings.ToLower(ri.severity), ri.ruleID))
+		paragraph(fmt.Sprintf("[%s] Rule ID: %s", strings.ToLower(ri.severity), ri.ruleID))
 	case ri.ruleID != "":
-		printParagraph(w, "  ", "Rule ID: "+ri.ruleID)
+		paragraph("Rule ID: " + ri.ruleID)
 	case ri.severity != "":
-		printParagraph(w, "  ", "["+strings.ToLower(ri.severity)+"]")
+		paragraph("[" + strings.ToLower(ri.severity) + "]")
 	}
 	var firstCheck string
 	if ri.dead != nil {
 		verdict := report.DeadReasonLabel(ri.dead.Reason)
 		if ri.dead.Reason == report.ReasonDisconnected && len(ri.dead.Patterns) > 0 {
-			printParagraph(w, "  ", "Verdict: "+verdict+" · "+strings.Join(ri.dead.Patterns, ", "))
+			paragraph("Verdict: " + verdict + " · " + strings.Join(ri.dead.Patterns, ", "))
 			firstCheck = "Check whether the expected integration or index pattern is onboarded in this environment."
 		} else if len(ri.dead.Sources) > 0 {
-			printParagraph(w, "  ", "Verdict: "+verdict+" · "+strings.Join(ri.dead.Sources, ", "))
+			paragraph("Verdict: " + verdict + " · " + strings.Join(ri.dead.Sources, ", "))
 		} else {
-			printParagraph(w, "  ", "Verdict: "+verdict)
+			paragraph("Verdict: " + verdict)
 		}
 	}
 	if ri.impaired != nil {
 		if len(ri.impaired.MissingFields) > 0 {
-			printParagraph(w, "  ", "Missing declared fields: "+strings.Join(ri.impaired.MissingFields, ", "))
+			paragraph("Missing declared fields: " + strings.Join(ri.impaired.MissingFields, ", "))
 		}
 		if len(ri.impaired.LagSources) > 0 {
 			window := "lookback " + humanDuration(ri.impaired.LookbackSeconds)
@@ -574,14 +793,17 @@ func printRuleInspection(w io.Writer, ri *ruleInspection, impacts map[string]rep
 				margin := ri.impaired.LookbackSeconds - ri.impaired.IntervalSeconds
 				window = fmt.Sprintf("%s margin (lookback %s, interval %s)", humanDuration(margin), humanDuration(ri.impaired.LookbackSeconds), humanDuration(ri.impaired.IntervalSeconds))
 			}
-			printParagraph(w, "  ", fmt.Sprintf("Ingest lag: p95 %s (max %s) exceeds %s on %s",
+			paragraph(fmt.Sprintf("Ingest lag: p95 %s (max %s) exceeds %s on %s",
 				humanDuration(ri.impaired.P95LagSeconds),
 				humanDuration(ri.impaired.MaxLagSeconds),
 				window,
 				strings.Join(ri.impaired.LagSources, ", ")))
+			if len(ri.slices) > 0 {
+				paragraph("This sample covers the whole source. Delay for this rule's matching events is unknown.")
+			}
 		}
 		if len(ri.impaired.IncompatibleSources) > 0 {
-			printParagraph(w, "  ", "Incompatible sources: "+strings.Join(ri.impaired.IncompatibleSources, ", "))
+			paragraph("Incompatible sources: " + strings.Join(ri.impaired.IncompatibleSources, ", "))
 		}
 	}
 	if ri.unmapped != nil {
@@ -589,14 +811,30 @@ func printRuleInspection(w io.Writer, ri *ruleInspection, impacts map[string]rep
 		if ri.unmapped.Detail != "" {
 			detail += ": " + ri.unmapped.Detail
 		}
-		printParagraph(w, "  ", "Input assessment: "+detail)
+		paragraph("Input assessment: " + detail)
 	}
 	if ri.remote != nil {
 		detail := "remote input"
 		if ri.remote.Detail != "" {
 			detail += ": " + ri.remote.Detail
 		}
-		printParagraph(w, "  ", "Remote dependency: "+detail)
+		paragraph("Remote dependency: " + detail)
+	}
+	formatSource := func(source string) string {
+		if note := sourceNotes[source]; note != "" {
+			return fmt.Sprintf("%s (%s)", source, note)
+		}
+		return source
+	}
+	coveredSources := make(map[string]bool)
+	if sentinel {
+		for _, res := range ri.resolutions {
+			if !res.Diagnostic && res.Status == backend.ResolutionResolved {
+				for _, src := range res.ResolvedSources {
+					coveredSources[src] = true
+				}
+			}
+		}
 	}
 	printedSources := false
 	for _, res := range ri.resolutions {
@@ -606,25 +844,32 @@ func printRuleInspection(w io.Writer, ri *ruleInspection, impacts map[string]rep
 		}
 		switch res.Status {
 		case backend.ResolutionResolved:
+			if len(res.ResolvedSources) == 0 {
+				if target != "" {
+					paragraph(fmt.Sprintf("Input %s: resolved", target))
+				}
+				continue
+			}
+			// Plain local table diagnostics repeat the authoritative source list.
+			if res.Diagnostic && len(res.ResolvedSources) == 1 && len(res.ResolvedDependencies) == 0 &&
+				(target == res.ResolvedSources[0] || res.SelectorKind == "log_analytics_table") && coveredSources[res.ResolvedSources[0]] {
+				continue
+			}
 			printedSources = true
 			rendered := make([]string, 0, len(res.ResolvedSources))
 			for _, src := range res.ResolvedSources {
-				if note := sourceHealthNote(src, impacts, health); note != "" {
-					rendered = append(rendered, fmt.Sprintf("%s (%s)", src, note))
-				} else {
-					rendered = append(rendered, src)
-				}
+				rendered = append(rendered, formatSource(src))
 			}
 			if len(res.ResolvedSources) == 1 && target == res.ResolvedSources[0] {
-				printParagraph(w, "  ", "Source: "+rendered[0])
+				paragraph("Source: " + rendered[0])
 			} else if target != "" {
-				printParagraph(w, "  ", fmt.Sprintf("Input %s → %s", target, strings.Join(rendered, ", ")))
+				paragraph(fmt.Sprintf("Input %s → %s", target, strings.Join(rendered, ", ")))
 			} else {
-				printParagraph(w, "  ", "Sources: "+strings.Join(rendered, ", "))
+				paragraph("Sources: " + strings.Join(rendered, ", "))
 			}
 		case backend.ResolutionEmpty:
 			if ri.dead == nil && target != "" {
-				printParagraph(w, "  ", fmt.Sprintf("Input %s: no matching source", target))
+				paragraph(fmt.Sprintf("Input %s: no matching source", target))
 			}
 		default:
 			status := strings.ReplaceAll(string(res.Status), "-", " ")
@@ -633,35 +878,31 @@ func printRuleInspection(w io.Writer, ri *ruleInspection, impacts map[string]rep
 				if res.Detail != "" {
 					line += " — " + res.Detail
 				}
-				printParagraph(w, "  ", line)
+				paragraph(line)
 			}
 		}
 	}
 	if !printedSources && len(ri.sources) > 0 && ri.dead == nil {
 		rendered := make([]string, 0, len(ri.sources))
 		for _, src := range ri.sources {
-			if note := sourceHealthNote(src, impacts, health); note != "" {
-				rendered = append(rendered, fmt.Sprintf("%s (%s)", src, note))
-			} else {
-				rendered = append(rendered, src)
-			}
+			rendered = append(rendered, formatSource(src))
 		}
-		printParagraph(w, "  ", "Sources: "+strings.Join(rendered, ", "))
+		paragraph("Sources: " + strings.Join(rendered, ", "))
 	}
 	if ri.fields != nil && len(ri.fields.Sources) > 1 {
 		for _, src := range ri.fields.Sources {
 			if len(src.Missing) > 0 {
-				printParagraph(w, "  ", fmt.Sprintf("Fields on %s: missing %s", src.Source, strings.Join(src.Missing, ", ")))
+				paragraph(fmt.Sprintf("Fields on %s: missing %s", src.Source, strings.Join(src.Missing, ", ")))
 			} else if src.Status != backend.EvidenceAssessed && src.Detail != "" {
-				printParagraph(w, "  ", fmt.Sprintf("Fields on %s: %s", src.Source, src.Detail))
+				paragraph(fmt.Sprintf("Fields on %s: %s", src.Source, src.Detail))
 			}
 		}
 	} else if ri.fields != nil && len(ri.fields.Sources) == 1 && ri.impaired == nil {
 		src := ri.fields.Sources[0]
 		if len(src.Present) > 0 {
-			printParagraph(w, "  ", "Verified fields: "+strings.Join(src.Present, ", "))
+			paragraph("Fields in the source mapping · " + strings.Join(src.Present, ", "))
 		} else if src.Status != backend.EvidenceAssessed && src.Detail != "" {
-			printParagraph(w, "  ", "Field check: "+src.Detail)
+			paragraph("Field check: " + src.Detail)
 		}
 	}
 	for _, dep := range ri.deps {
@@ -670,7 +911,7 @@ func printRuleInspection(w io.Writer, ri *ruleInspection, impacts map[string]rep
 		if dep.Detail != "" {
 			line += " — " + dep.Detail
 		}
-		printParagraph(w, "  ", line)
+		paragraph(line)
 	}
 	for _, prov := range ri.provenance {
 		if prov.Provenance.Name != "" || prov.Provenance.ID != "" {
@@ -678,24 +919,21 @@ func printRuleInspection(w io.Writer, ri *ruleInspection, impacts map[string]rep
 			if name == "" {
 				name = prov.Provenance.ID
 			}
-			printParagraph(w, "  ", fmt.Sprintf("%s: %s", humanProvenanceKind(prov.Provenance.Kind), name))
+			paragraph(fmt.Sprintf("%s: %s", humanProvenanceKind(prov.Provenance.Kind), name))
 		}
 	}
 	for _, slice := range ri.slices {
-		line := fmt.Sprintf("Filtered slice on %s: %s", slice.Source, slice.FreshnessStatus)
-		if slice.AgeSeconds > 0 {
-			line += ", " + humanDuration(slice.AgeSeconds) + " since last matching event"
-		}
-		printParagraph(w, "  ", line)
+		paragraph(fmt.Sprintf("Filtered slice on %s: %s", slice.Source, filterObservation(slice, ri.sourceClocks[slice.Source])))
 	}
 	for _, p := range ri.partials {
 		sel := p.Selector
 		if sel == "" {
 			sel = p.Expression
 		}
-		printParagraph(w, "  ", "Missing selector in combined input: "+sel)
+		paragraph("Missing selector in combined input: " + sel)
 	}
-	if firstCheck == "" {
+	// A source-level check can be driven by another rule's clock.
+	if firstCheck == "" && (!sentinel || ri.dead != nil || ri.impaired != nil) {
 		var candidates []string
 		if ri.dead != nil {
 			candidates = append(candidates, ri.dead.Sources...)
@@ -707,16 +945,19 @@ func printRuleInspection(w io.Writer, ri *ruleInspection, impacts map[string]rep
 		candidates = append(candidates, ri.sources...)
 		for _, src := range candidates {
 			if imp, ok := impacts[src]; ok && imp.FirstCheck != "" {
+				if len(imp.Freshness) > 1 && ri.dead == nil && ri.impaired == nil {
+					continue
+				}
 				firstCheck = imp.FirstCheck
 				break
 			}
 		}
 	}
 	if firstCheck != "" {
-		printParagraph(w, "  ", firstCheck)
+		paragraph(firstCheck)
 	}
 	if links && ri.url != "" {
-		fmt.Fprintf(w, "  Rule: %s\n", terminalText(ri.url))
+		fmt.Fprintf(v.w, "  Rule: %s\n", terminalText(ri.url))
 	}
 }
 
@@ -750,7 +991,7 @@ func printSourceImpact(w io.Writer, s report.SourceImpact, limit int, links bool
 	} else if s.Status == "ok" && s.FirstCheck != "" {
 		status = "delayed"
 	}
-	fmt.Fprintf(w, "\n%s — %s\n", color(w, "1", terminalText(s.Source)), color(w, observationColor(status), terminalText(status)))
+	fmt.Fprintf(w, "\n%s — %s\n", color(w, toneNeutral, terminalText(s.Source)), color(w, observationColor(status), terminalText(status)))
 	for _, o := range s.Freshness {
 		printObservation(w, o)
 	}
@@ -758,7 +999,7 @@ func printSourceImpact(w io.Writer, s report.SourceImpact, limit int, links bool
 		printParagraph(w, "  ", "Missing declared fields: "+strings.Join(s.MissingFields, ", "))
 	}
 	if lag := s.IngestLag; lag != nil && lag.Status == "assessed" {
-		fmt.Fprintf(w, "  Ingest lag: p95 %s; max %s (%s)\n", humanDuration(lag.P95Seconds), humanDuration(lag.MaxSeconds), countLabel(lag.SampleCount, "paired event", "paired events"))
+		fmt.Fprintf(w, "  Ingest lag: p95 %s · max %s (%s)\n", humanDuration(lag.P95Seconds), humanDuration(lag.MaxSeconds), countLabel(lag.SampleCount, "paired event", "paired events"))
 	}
 	if s.Volume != nil && s.Volume.Status == "low" {
 		fmt.Fprintf(w, "  Volume: %.1f events/hour; baseline %.1f (%s)\n", s.Volume.RatePerHour, s.Volume.BaselineMean, countLabel(s.Volume.SampleCount, "sample", "samples"))
@@ -791,7 +1032,7 @@ func printSourceImpact(w io.Writer, s report.SourceImpact, limit int, links bool
 }
 
 func printObservation(w io.Writer, o report.SourceObservation) {
-	basis := strings.ReplaceAll(string(o.Basis), "_", " ")
+	basis := freshnessClockLabel(o.Clock())
 	var line strings.Builder
 	fmt.Fprintf(&line, "%s: %s", terminalText(basis), terminalText(o.FreshnessStatus))
 	if o.AgeSeconds > 0 {
@@ -799,10 +1040,7 @@ func printObservation(w io.Writer, o report.SourceObservation) {
 		if o.AgeLowerBound {
 			prefix = "at least "
 		}
-		event := "event"
-		if o.Basis == "ingestion_time" {
-			event = "arrival"
-		}
+		event := freshnessEventLabel(o.Clock())
 		fmt.Fprintf(&line, ", %s%s since the last %s", prefix, humanDuration(o.AgeSeconds), event)
 	}
 	if o.ExpectedDowntime {
@@ -812,7 +1050,7 @@ func printObservation(w io.Writer, o report.SourceObservation) {
 	printParagraph(&wrapped, "  ", line.String())
 	status := terminalText(o.FreshnessStatus)
 	// Colour the status, not the timestamps and other evidence beside it.
-	text := strings.Replace(wrapped.String(), ": "+status, ": "+color(w, observationColor(o.FreshnessStatus), status), 1)
+	text := strings.Replace(wrapped.String(), ": "+status, ": "+color(w, sourceClockTone(o), status), 1)
 	fmt.Fprint(w, text)
 	if o.Status != "assessed" && o.Detail != "" {
 		printParagraph(w, "    ", o.Detail)
@@ -846,27 +1084,82 @@ func printConsumers(w io.Writer, rules []report.SourceConsumer, limit int, links
 }
 
 func printProducer(w io.Writer, p report.ProducerHealth, detail, links bool) {
-	fmt.Fprintf(w, "\n%s · %s\n", color(w, "1", terminalText(p.ID)), terminalText(p.Source))
+	fmt.Fprintf(w, "\n%s · %s\n", color(w, toneNeutral, terminalText(p.ID)), terminalText(p.Source))
 	printObservation(w, p.Observation)
-	fmt.Fprintf(w, "  Expected at least once every %s\n", humanDuration(p.MaxStaleSeconds))
+	fmt.Fprintf(w, "  Expected at least once every %s", humanDuration(p.MaxStaleSeconds))
+	if p.Comparison != nil {
+		fmt.Fprintf(w, " by %s\n", terminalText(freshnessClockLabel(p.Observation.Basis)))
+		c := *p.Comparison
+		printParagraph(w, "  ", fmt.Sprintf("Comparison only · %s · %s", freshnessClockLabel(c.Basis),
+			ruleFreshnessNote(c.Status, c.FreshnessStatus, c.AgeSeconds, c.AgeLowerBound, c.Detail, freshnessEventLabel(c.Basis))))
+	} else {
+		fmt.Fprintln(w)
+	}
+	if field := p.FieldPresence; field != nil {
+		printParagraph(w, "  ", "Advisory · "+field.FieldSummary())
+		if detail && field.Detail != "" {
+			printParagraph(w, "    ", field.Detail)
+		}
+	}
 	if p.Owner != "" {
 		fmt.Fprintf(w, "  Owner: %s\n", terminalText(p.Owner))
 	}
-	fmt.Fprintf(w, "  %s:\n", countLabel(len(p.ConfirmedDetections), "detection requires this producer", "detections require this producer"))
-	for _, rule := range p.ConfirmedDetections {
-		fmt.Fprintf(w, "    [%s] %s\n", terminalText(rule.Severity), terminalText(rule.Name))
+	if len(p.ConfirmedDetections) > 0 {
+		fmt.Fprintf(w, "  %s:\n", countLabel(len(p.ConfirmedDetections), "detection filters on this feed", "detections filter on this feed"))
+	} else if detail && len(p.OtherTableConsumers) == 0 {
+		fmt.Fprintln(w, "  No rule dependency on this feed was confirmed.")
+	}
+	for i, rule := range p.ConfirmedDetections {
+		if !detail && i == 3 {
+			fmt.Fprintf(w, "    %d more in the saved report\n", len(p.ConfirmedDetections)-i)
+			break
+		}
+		line := fmt.Sprintf("[%s] %s", rule.Severity, rule.Name)
+		if rule.Basis != "" {
+			line += " · " + freshnessClockLabel(rule.Clock())
+		}
+		printParagraph(w, "    ", line)
 		if links && rule.URL != "" {
 			fmt.Fprintf(w, "      %s\n", terminalText(rule.URL))
 		}
 	}
 	if len(p.OtherTableConsumers) > 0 {
-		fmt.Fprintf(w, "  %s; producer dependency not established.\n", countLabel(len(p.OtherTableConsumers), "other table consumer", "other table consumers"))
+		printParagraph(w, "  ", countLabel(len(p.OtherTableConsumers), "other detection reads this source.", "other detections read this source.")+" Feed dependency unconfirmed.")
 		if detail {
 			printConsumers(w, p.OtherTableConsumers, 0, false)
 		}
 	}
 	if links && p.Runbook != "" {
 		fmt.Fprintf(w, "  Runbook: %s\n", terminalText(p.Runbook))
+	}
+}
+
+func printProducerInvestigation(w io.Writer, p report.ProducerInvestigation, detail, links bool) {
+	printProducer(w, p.ProducerHealth, detail, links)
+	if t := p.Table; t != nil && (detail || p.Observation.FreshnessStatus != t.FreshnessStatus) {
+		printParagraph(w, "  ", fmt.Sprintf("Whole source · %s · %s", freshnessClockLabel(t.Clock()),
+			ruleFreshnessNote(t.Status, t.FreshnessStatus, t.AgeSeconds, t.AgeLowerBound, "", freshnessEventLabel(t.Basis))))
+	}
+	if p.Explanation != "" {
+		printParagraph(w, "  ", p.Explanation)
+	}
+	if p.Check != "" {
+		printParagraph(w, "  ", p.Check)
+	}
+	if p.Recovery != nil {
+		printParagraph(w, "  ", "Recovery confirmed · "+p.Recovery.ID)
+	}
+	if p.Finding != nil && detail {
+		state := "Observed"
+		switch {
+		case p.Finding.Suppressed:
+			state = "Suppressed"
+		case p.Finding.Accepted != nil && p.Finding.Accepted.Status == "active":
+			state = "Accepted"
+		case p.Finding.Gates:
+			state = "Gated"
+		}
+		printParagraph(w, "  ", state+" · "+p.Finding.ID)
 	}
 }
 
@@ -892,13 +1185,23 @@ func printStyledParagraph(w io.Writer, indent, value, code string) {
 
 func observationColor(status string) string {
 	switch status {
-	case "ok":
-		return "32"
+	case "ok", "current":
+		return toneGood
 	case "maintenance":
-		return "36"
+		return toneNeutral
 	default:
-		return "33"
+		return toneWarning
 	}
+}
+
+func sourceClockTone(o report.SourceObservation) string {
+	if o.Status != backend.EvidenceAssessed {
+		return toneWarning
+	}
+	if o.ExpectedDowntime {
+		return toneNeutral
+	}
+	return observationColor(o.FreshnessStatus)
 }
 
 func printInvestigationSummary(w io.Writer, r *report.Report) {
@@ -908,7 +1211,7 @@ func printInvestigationSummary(w io.Writer, r *report.Report) {
 		if allowed != nil && !allowed[s.Source] {
 			continue
 		}
-		if s.FirstCheck == "" {
+		if s.FirstCheck == "" && !(s.Status == "unknown" && len(s.Detections) > 0) {
 			continue
 		}
 		if shown == 5 {
@@ -916,7 +1219,7 @@ func printInvestigationSummary(w io.Writer, r *report.Report) {
 			break
 		}
 		if shown == 0 {
-			visualHeading(w, "1", "Sources to investigate", 0)
+			visualHeading(w, toneNeutral, "Sources to investigate", 0)
 		}
 		detail := s.Status
 		if len(s.MissingFields) > 0 {
@@ -926,18 +1229,12 @@ func printInvestigationSummary(w io.Writer, r *report.Report) {
 		} else if s.Volume != nil && s.Volume.Status == "low" {
 			detail = "volume below baseline"
 		} else if s.IngestLag != nil && s.IngestLag.Status == "assessed" && s.IngestLag.P95Seconds > 0 && s.Status == "ok" {
-			detail = "p95 ingest lag " + humanDuration(s.IngestLag.P95Seconds)
+			detail = "source p95 lag " + humanDuration(s.IngestLag.P95Seconds) + " · " + countLabel(s.IngestLag.SampleCount, "paired event", "paired events")
+		} else if s.Status == "unknown" {
+			detail = "freshness unverified"
 		}
-		fmt.Fprintf(w, "  %s — %s\n", color(w, "1", terminalText(s.Source)), terminalText(detail))
+		printParagraph(w, "  ", s.Source+" · "+detail)
 		shown++
-	}
-	for _, p := range r.Producers {
-		if allowed != nil && !allowed[p.Source] {
-			continue
-		}
-		if p.Observation.FreshnessStatus != "ok" {
-			printProducer(w, p, false, false)
-		}
 	}
 }
 
@@ -945,12 +1242,8 @@ func printSavedReport(w io.Writer, path string, canInspect bool) {
 	if path == "" {
 		return
 	}
-	if arg, ok := commandPath(path); canInspect && ok {
-		if strings.HasPrefix(path, "-") {
-			fmt.Fprintf(w, "Inspect: deadair inspect -- %s\n", arg)
-		} else {
-			fmt.Fprintf(w, "Inspect: deadair inspect %s\n", arg)
-		}
+	if cmd := inspectCommand(path, "", "", ""); canInspect && cmd != "" {
+		fmt.Fprintln(w, color(w, toneAction, "Inspect: "+cmd))
 		return
 	}
 	fmt.Fprintf(w, "Saved JSON: %s\n", terminalText(path))

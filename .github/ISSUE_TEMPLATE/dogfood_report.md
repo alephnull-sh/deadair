@@ -1,28 +1,28 @@
 ---
 name: Scan feedback
-about: Report an unexpected result from a deadair scan
+about: Report a scan result that disagrees with evidence in your SIEM
 ---
 
-Share redacted details only. Do not include credentials, internal hostnames, customer names, or an
-unredacted report.
+Use `--redact` for report excerpts and review them for credentials, internal hostnames, and
+customer names before posting.
 
-**deadair version** (`deadair version`):
+**deadair version** (`deadair version`, plus the commit if it says `dev`)
 
-**Backend and version:**
+**Backend and version**
 
-**Command (remove secrets and internal addresses):**
+**Command and exit code** (remove secrets and internal addresses)
 
 ```sh
 
 ```
 
-**Expected result:**
+**Expected result**
 
-**Actual result:**
+**Actual result**
 
 **How did you confirm the expected state in the SIEM?**
 
-**Smallest redacted report excerpt or reproduction:**
+**Smallest redacted report excerpt or reproduction**
 
 ```text
 

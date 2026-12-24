@@ -1,27 +1,27 @@
 # Microsoft Sentinel read-only credentials
 
-The core Sentinel scan needs read access to three things:
+The core Sentinel scan needs read access to three areas.
 
 1. Microsoft Sentinel analytics-rule metadata.
 2. Log Analytics workspace and table metadata.
 3. The local tables used by enabled rules, for bounded permission, freshness, and ingest-lag
    queries.
 
-Some rules and optional report sections need more access:
+Some rules and optional report sections require additional reads.
 
 - Sentinel watchlist metadata and a bounded `_GetWatchlist()` query when a rule names a literal
-  watchlist alias;
-- ARM metadata, Sentinel onboarding state, and Logs access on every explicitly mapped
-  `workspace()` target;
-- Log Analytics summary-rule metadata when an enabled detection consumes a summary destination;
-- `SentinelHealth` and `LASummaryLogs` table reads for the optional execution-identity and summary
-  runtime sections; and
-- alert-rule-template and Content Hub metadata for exact-ID provenance.
+  watchlist alias.
+- ARM metadata, Sentinel onboarding state, and Logs access on each referenced and explicitly mapped
+  `workspace()` target.
+- Logs access to each local Analytics table named in a producer policy, including tables that
+  enabled rules do not use.
+- Log Analytics summary-rule metadata when an enabled detection consumes a summary destination.
+- `SentinelHealth` and `LASummaryLogs` table reads for execution-identity and summary runtime
+  evidence.
+- Alert-rule-template and Content Hub metadata for exact-ID provenance.
 
-It does not need rule writes, table writes, workspace keys, data collection permissions, or incident
-permissions. A candidate scan does not install the rule. It uses the same read-only metadata and
-bounded table and dependency-evidence calls as an installed-rule scan, but skips summary-lineage
-and Content Hub enrichment.
+A candidate scan uses read-only table and dependency evidence. Producer measurements, summary
+lineage, summary runtime, and provenance are part of installed scans.
 
 ## What has been tested
 
@@ -32,32 +32,32 @@ coverage.
 
 ## Assign the roles
 
-For the simplest setup, assign these built-in roles to the identity that runs deadair:
+For the simplest setup, use the two built-in reader roles.
 
 - `Microsoft Sentinel Reader`
 - `Log Analytics Reader`
 
 Use workspace scope unless one identity needs to scan several workspaces in the same resource
-group. These built-in roles are broader than the custom role used in the lab, but they avoid a
-separate role definition. For a service principal, assign them like this:
+group. The built-in roles cover more than the custom role used in the lab. These commands assign
+them to a service principal at workspace scope.
 
 ```sh
-sentinel_scope=/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.OperationalInsights/workspaces/<workspace-resource-name>
+sentinel_scope='/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.OperationalInsights/workspaces/<workspace-resource-name>'
 
 az role assignment create \
-  --assignee-object-id <service-principal-object-id> \
+  --assignee-object-id '<service-principal-object-id>' \
   --assignee-principal-type ServicePrincipal \
   --role "Microsoft Sentinel Reader" \
   --scope "$sentinel_scope"
 
 az role assignment create \
-  --assignee-object-id <service-principal-object-id> \
+  --assignee-object-id '<service-principal-object-id>' \
   --assignee-principal-type ServicePrincipal \
   --role "Log Analytics Reader" \
   --scope "$sentinel_scope"
 ```
 
-The adapter can use these Azure operations:
+The adapter uses these Azure read operations.
 
 | Operation | Scope | Why deadair needs it |
 |---|---|---|
@@ -65,7 +65,7 @@ The adapter can use these Azure operations:
 | `Microsoft.OperationalInsights/workspaces/read` | core and each mapped remote | discover and verify the Log Analytics workspace customer ID and normalized location |
 | `Microsoft.OperationalInsights/workspaces/tables/read` | core and each mapped remote | read table catalogs, plans, provisioning state, and schema |
 | `Microsoft.OperationalInsights/workspaces/query/read` | core and each queried remote | run Log Analytics queries |
-| `Microsoft.OperationalInsights/workspaces/query/*/read` | core and each queried remote | read tables used by enabled rules; this can be narrowed to individual table actions |
+| `Microsoft.OperationalInsights/workspaces/query/*/read` | home and each queried remote | read tables used by rules and local producer policies. A custom role can grant individual table actions. |
 | `Microsoft.OperationalInsights/workspaces/query/Watchlist/read` | home workspace, rules with literal watchlists | narrow table action for the ordinary Watchlist table used by bounded watchlist proof |
 | `Microsoft.OperationalInsights/workspaces/query/ConfidentialWatchlist/read` | home workspace, rules with literal watchlists | narrow table action for the ConfidentialWatchlist table used by bounded watchlist proof |
 | `Microsoft.OperationalInsights/workspaces/query/SentinelHealth/read` | optional different-subscription execution evidence | read exact current rule-health records when Sentinel auditing and health monitoring is enabled |
@@ -77,15 +77,13 @@ The adapter can use these Azure operations:
 | `Microsoft.SecurityInsights/ContentPackages/read` | optional scan enrichment | read installed Content Hub package versions |
 | `Microsoft.SecurityInsights/ContentProductPackages/read` | optional scan enrichment | read currently available Content Hub package versions |
 
-The `query/*/read` action is simpler, but broader than feature-specific grants. Narrow roles can use
-`query/Watchlist/read`, `query/ConfidentialWatchlist/read`, `query/SentinelHealth/read`, and
-`query/LASummaryLogs/read` for the optional paths they enable. Tables used by enabled rules still
-need their own query actions. With granular Log Analytics RBAC, you may instead grant the
-corresponding `Microsoft.OperationalInsights/workspaces/tables/data/read` data action with table or
-row conditions.
+With table-scoped roles, grant query actions for each table used by rules or producer policies
+and for the optional paths you need. Granular Log Analytics RBAC also supports the corresponding
+`Microsoft.OperationalInsights/workspaces/tables/data/read` data action with table or row conditions.
 
-Whatever scope you choose, deadair treats a table it cannot query as unavailable. A permission gap
-never becomes a dead-rule finding.
+deadair marks a denied table query as unavailable. Check `deadair check` for the failed read
+path, then inspect a known-good enabled rule and its table in the first saved report. Review table
+permissions and optional diagnostic settings where runtime evidence is unavailable.
 
 Microsoft documents the current permission names under
 [Microsoft Sentinel roles](https://learn.microsoft.com/en-us/azure/sentinel/roles) and
@@ -98,16 +96,18 @@ Missing optional rights leave those sections unavailable without blocking the co
 
 ## Authenticate and scan
 
-For a local interactive scan, sign in with Azure CLI. `DefaultAzureCredential` will use that login:
+For a local interactive scan, sign in with Azure CLI and select `AzureCLICredential` in
+`DefaultAzureCredential`.
 
 ```sh
-az login --tenant <tenant-id>
-az account set --subscription <subscription-id>
+az login --tenant '<tenant-id>'
+az account set --subscription '<subscription-id>'
 
+export AZURE_TOKEN_CREDENTIALS=AzureCLICredential
 export DEADAIR_BACKEND=sentinel
-export DEADAIR_AZURE_SUBSCRIPTION_ID=<subscription-id>
-export DEADAIR_AZURE_RESOURCE_GROUP=<resource-group>
-export DEADAIR_SENTINEL_WORKSPACE=<workspace-resource-name>
+export DEADAIR_AZURE_SUBSCRIPTION_ID='<subscription-id>'
+export DEADAIR_AZURE_RESOURCE_GROUP='<resource-group>'
+export DEADAIR_SENTINEL_WORKSPACE='<workspace-resource-name>'
 
 deadair check
 deadair scan --json-out report.json --html-out report.html
@@ -126,8 +126,8 @@ above, and run [`azure/login`](https://github.com/Azure/login/) before the deada
 exchanges GitHub's OIDC token and signs the runner into Azure CLI. deadair then reaches that session
 through the `AzureCLICredential` member of
 [`DefaultAzureCredential`](https://learn.microsoft.com/en-us/azure/developer/go/sdk/authentication/credential-chains).
-This is Azure CLI credential reuse, not direct `AZURE_FEDERATED_TOKEN_FILE` passthrough. The Action
-does not define Azure credential inputs or choose a credential type. See the
+Configure OIDC and Azure CLI authentication in the caller workflow. The Action reuses the CLI
+session and does not pass through `AZURE_FEDERATED_TOKEN_FILE`. See the
 [Sentinel gate example](../usage.md#gate-detection-changes) and Microsoft's
 [OIDC setup guide](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect).
 
@@ -137,12 +137,10 @@ created after July 15, 2026 include immutable owner and repository IDs, for exam
 form. An environment-bound job uses an environment subject instead of a branch subject. Check
 [GitHub's subject formats](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
 when setting up the trust. If Azure reports `AADSTS700213`, compare the subject, issuer and audience
-shown by Azure Login with the Entra federated credential; don't broaden workspace permissions to fix
-a trust mismatch.
+shown by Azure Login with the Entra federated credential. Correct any mismatch in the Entra trust.
 
 `DEADAIR_SENTINEL_WORKSPACE` is the ARM resource name. deadair reads its Log Analytics customer ID
-through ARM. `DEADAIR_SENTINEL_WORKSPACE_ID` is an optional override; when present, it still has to
-match the customer ID returned by ARM.
+through ARM. If you set `DEADAIR_SENTINEL_WORKSPACE_ID`, it must match the customer ID from ARM.
 
 For cross-workspace rules, pass `--sentinel-remotes FILE` or set `DEADAIR_SENTINEL_REMOTES` to the
 JSON allowlist described in the [usage guide](../usage.md#microsoft-sentinel). The Azure identity
@@ -154,10 +152,11 @@ original literal. GUID and canonical ARM-ID mappings skip that alias check. Ever
 workspace must return its exact `onboardingStates/default` resource before deadair reads tables or
 runs a Logs query there.
 
-Use separate runners when customers require different Azure identities. Cross-subscription rules
-also need `SentinelHealth` access because Sentinel runs them with the rule creator's credentials,
-not the scanner's. The [usage guide](../usage.md#cross-workspace-rules) covers identity evidence,
-workspace and region limits, and Azure Lighthouse.
+Use separate runners when customers require different Azure identities. Sentinel runs
+cross-subscription rules with the creator's credentials. To corroborate execution for an eligible
+installed rule, grant access to its current `SentinelHealth` records.
+The [usage guide](../usage.md#cross-workspace-rules) covers identity evidence, workspace and region
+limits, and Azure Lighthouse.
 
 ## Calls deadair makes
 
@@ -169,7 +168,10 @@ workspace and region limits, and Azure Lighthouse.
 - when an enabled rule needs them, `GET` the Sentinel watchlist collection and run bounded zero-row
   `_GetWatchlist()` or native ASIM queries
 - for an eligible parser-proved predicate over one direct local Analytics table, run a bounded
-  rule-specific freshness query; the literal predicate and query text are never serialized
+  rule-specific freshness query. Reports omit the literal predicate and query text.
+- for declared producers, query the latest timestamp on the primary clock and, when configured, on
+  the other clock. An optional field-presence query counts matching rows and nonempty string
+  representations for one schema-verified column within the primary clock's `max_stale` window.
 - for referenced, configured remote workspaces, `GET` the workspace and table catalog and run
   bounded queries whose permission and data-source evidence must identify that workspace
 - before those remote catalog/query calls, `GET` the GA 2025-09-01 Sentinel
@@ -181,18 +183,20 @@ workspace and region limits, and Azure Lighthouse.
 - for eligible installed rules that reference another subscription, query current `SentinelHealth`
   evidence and accept only an exact successful match to the rule identity
 
-All Logs requests are read-only queries. Each resolved table gets a zero-row permission probe before
-freshness or lag is measured. The source pass is capped at 60 tables and 180 Logs queries; filtered
-source activity is capped at 20 queries, and summary runtime at 50 rules. The
-[usage guide](../usage.md#microsoft-sentinel) explains the freshness clocks and evidence model.
+The rule input path probes table permissions with zero-row queries. The source evidence pass is
+capped at 60 tables and the scan has a shared budget of 180 Logs queries. Rule-filtered activity
+has a separate 20-query cap. A policy can reserve up to 20 producer measurements, counting one
+per feed and one each for a configured comparison or field check. Those measurements
+also draw from the shared Logs budget. Summary runtime is capped at 50 rules.
+The [usage guide](../usage.md#microsoft-sentinel) explains the freshness clocks and evidence model.
 
 Watchlist responses can contain content and creator metadata. deadair keeps only the identity and
 status fields it needs and never serializes watchlist content, creator email, or dependency-probe
 KQL.
 
-The Sentinel adapter permits only Azure Resource Manager `GET` requests and Log Analytics query
-`POST` requests. If an audit shows a control-plane write or a request for shared workspace keys,
-treat that as a bug.
+The Sentinel adapter permits only Azure Resource Manager `GET` requests and Log Analytics metadata
+and query `POST` requests. If an audit shows a control-plane write or a request for shared
+workspace keys, treat that as a bug.
 
 <span id="current-limits"></span>
 
@@ -200,7 +204,7 @@ treat that as a bug.
 
 deadair assesses enabled Scheduled and NRT rules with direct tables, joins, unions, `let` aliases,
 saved functions with closed scalar arguments, literal watchlists, supported ASIM calls, and mapped
-literal `workspace()` tables. Every ordinary join or union leg is required; `union isfuzzy=true`
+literal `workspace()` tables. Every ordinary join or union leg is required. A `union isfuzzy=true`
 can retain partial coverage when one leg is absent.
 
 It does not assess tabular function parameters, row-derived arguments, parameter-driven `table()`,
@@ -209,9 +213,10 @@ Basic and Auxiliary tables are incompatible with Sentinel Scheduled and NRT anal
 
 `SentinelHealth` and `LASummaryLogs` require their Azure monitoring settings and table permissions.
 `SentinelHealth` corroborates rule execution. Failed or overdue summary runs produce
-`summary-pipeline` findings; add that class to your policy to gate on them. Sentinel also lacks the
-authoritative field and per-table inventory needed for required-field and unused-telemetry findings.
-The CLI targets Azure public cloud endpoints.
+`summary-pipeline` findings. Add that class to your policy to gate on them. Required-field and
+unused-telemetry findings remain unavailable on Sentinel. A producer field check uses a column
+named in the policy and reports advisory counts. A missing or unreadable column leaves the check
+unassessed. The CLI targets Azure public cloud endpoints.
 
 See the [Sentinel usage guide](../usage.md#microsoft-sentinel) for report behavior and
 [validation status](../validation.md#microsoft-sentinel) for the live and fixture-tested paths.

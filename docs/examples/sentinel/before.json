@@ -1,0 +1,736 @@
+{
+  "schema_version": "deadair.report.v1",
+  "generated_at": "2026-12-24T11:12:47.315488Z",
+  "producer": {
+    "name": "deadair",
+    "version": "v0.9.0-sentinel.dev"
+  },
+  "backend": "sentinel",
+  "backend_metadata": {
+    "name": "sentinel",
+    "product": "Microsoft Sentinel",
+    "supported_version_lines": [],
+    "capabilities": [
+      {
+        "name": "rule_inventory",
+        "status": "supported",
+        "detail": "enabled Scheduled analytics rules via the GA 2025-09-01 API and NRT rules via the 2025-10-01-preview API; non-query rule kinds are retained but not assessed"
+      },
+      {
+        "name": "source_resolution",
+        "status": "partial",
+        "detail": "direct local tables, parenthesized subqueries, union/join/lookup, simple tabular let aliases, recursively expanded workspace functions with closed scalar arguments, metadata-backed ASIM functions, native ASIM functions with positive table and permission evidence, and explicitly mapped literal workspace() tables; tabular or runtime function arguments, dynamic table names, external data, and unmapped or dynamic remote targets are unassessed"
+      },
+      {
+        "name": "freshness",
+        "status": "partial",
+        "detail": "resolved local or mapped remote Analytics tables retain separate TimeGenerated and ingestion_time() observations for Scheduled and NRT rules; eligible literal rule filters add activity context; explicit local vendor/product/device expectations produce independent producer findings"
+      },
+      {
+        "name": "docs_storage",
+        "status": "unavailable",
+        "detail": "Sentinel does not expose authoritative per-table document inventory and storage totals through the APIs used by this scan"
+      },
+      {
+        "name": "schema",
+        "status": "partial",
+        "detail": "measured only for resolved local or explicitly mapped remote Analytics tables"
+      },
+      {
+        "name": "required_fields",
+        "status": "unavailable",
+        "detail": "KQL column inference is not authoritative"
+      },
+      {
+        "name": "ingest_lag",
+        "status": "partial",
+        "detail": "bounded paired TimeGenerated and ingestion_time() samples for eligible resolved local or explicitly mapped remote tables; missing or partial samples remain incomplete"
+      },
+      {
+        "name": "candidate_parsing",
+        "status": "supported",
+        "detail": "direct Scheduled or NRT JSON, ARM deployment JSON compiled from Bicep with literal values, parameter defaults, or simple variable references, and one Azure-Sentinel analytic-rule YAML document can be assessed without installation"
+      },
+      {
+        "name": "remote",
+        "status": "partial",
+        "detail": "explicitly mapped literal workspace() tables are evaluated only after the remote workspace is verified and Sentinel-onboarded; unmapped or dynamic workspace targets and app(), resource(), ADX, and ARG inputs remain listed but unassessed"
+      },
+      {
+        "name": "dependency_resolution",
+        "status": "partial",
+        "detail": "literal _GetWatchlist() aliases and safely formed native ASIM calls receive bounded inventory, table, and permission evidence; dependency evidence is informational, and only concrete monitorable tables become source-health edges"
+      },
+      {
+        "name": "cross_workspace",
+        "status": "partial",
+        "detail": "configured literal workspace() tables require an exact onboardingStates/default resource and are verified through ARM, table inventory, and scoped Logs evidence; textual aliases require a table-catalog read and successful original-literal Logs proof before canonical counting, while GUID and ARM-ID mappings do not; Microsoft's hard limit is 20 workspaces per analytics-rule query and deadair conservatively counts the home workspace, so at most 19 distinct remotes per rule are compatible; Azure Monitor blocks query scopes in 20 or more distinct normalized workspace regions, which deadair marks incompatible after any alias proof and before ordinary dependency and freshness probes; missing workspace location or onboarding evidence is unavailable; the platform warning at five regions is guidance rather than a deadair finding; same-subscription mapped source evidence is conclusive; for an eligible installed rule that references another subscription, only exact successful SentinelHealth evidence after the latest rule change and within its expected run cadence plus scheduling delay can corroborate its execution identity; candidate, absent, stale, ambiguous, mismatched, or non-successful execution evidence remains unassessed because scanner access does not prove the creator's credentials still work; tenant boundaries are not separately identified, and Azure Lighthouse or other cross-tenant topology is not live-validated"
+      },
+      {
+        "name": "source_lineage",
+        "status": "partial",
+        "detail": "ARM summary-rule inputs, transform, and Analytics output remain separate from latest-completed-run LASummaryLogs evidence; failed and overdue runs produce summary-pipeline findings, gated only by explicit policy; unavailable runtime evidence cannot establish recovery"
+      },
+      {
+        "name": "rule_provenance",
+        "status": "partial",
+        "detail": "informational exact-ID joins from installed rules to native alert-rule templates and Content Hub template and package versions; display names are never used to guess provenance"
+      }
+    ]
+  },
+  "target_id": "target-6cc4d46ee476e82260d0",
+  "scope": {
+    "mode": "installed",
+    "include": [
+      "CommonSecurityLog"
+    ],
+    "stateful": true,
+    "configuration_id": "config-0508b486d0dbdd4d6fb2"
+  },
+  "instance": "sentinel",
+  "summary": {
+    "rules": 6,
+    "enabled_rules": 6,
+    "sources": 1,
+    "healthy_sources": 1,
+    "degraded_sources": 0,
+    "dead_detections": 0,
+    "impaired_detections": 3,
+    "unmapped_rules": 1,
+    "unused_sources": 0,
+    "unused_bytes": 0,
+    "gated_findings": 1,
+    "input_resolution": {
+      "resolved": 5,
+      "empty": 0,
+      "unsupported": 1,
+      "unavailable": 0,
+      "remote": 0,
+      "ambiguous": 0,
+      "incompatible": 0
+    },
+    "unused_telemetry_assessment": "unavailable",
+    "unused_telemetry_assessment_detail": "Sentinel lacks authoritative source storage and document-count inventory"
+  },
+  "assessments": [
+    {
+      "name": "source_resolution",
+      "status": "incomplete",
+      "detail": "one or more rule inputs could not be assessed locally"
+    },
+    {
+      "name": "source_freshness",
+      "status": "assessed",
+      "detail": "bounded freshness evidence collected for 2 consumed sources"
+    },
+    {
+      "name": "predicate_freshness",
+      "status": "assessed",
+      "detail": "bounded predicate-qualified freshness collected for 4 rule/source checks"
+    },
+    {
+      "name": "required_fields",
+      "status": "disabled",
+      "detail": "enabled rules did not declare required fields"
+    },
+    {
+      "name": "ingest_lag",
+      "status": "assessed",
+      "detail": "paired recent-event samples requested for 2 relevant sources"
+    },
+    {
+      "name": "schema_drift",
+      "status": "disabled",
+      "detail": "enable with --schema and --state-file"
+    },
+    {
+      "name": "candidate_parsing",
+      "status": "disabled",
+      "detail": "no candidate rule file was supplied"
+    }
+  ],
+  "sources": [
+    {
+      "name": "CommonSecurityLog",
+      "status": "ok",
+      "age_seconds": 265.315708,
+      "docs": -1,
+      "size_bytes": 0,
+      "volume": {
+        "status": "unknown"
+      },
+      "ingest_lag": {
+        "status": "assessed",
+        "method": "paired-timegenerated-ingestion_time",
+        "observed_at": "2026-12-24T11:12:39.828746Z",
+        "window_seconds": 86400,
+        "sample_count": 40,
+        "p95_seconds": 3567.4300065,
+        "max_seconds": 3573.4300065
+      },
+      "consumers": 3
+    }
+  ],
+  "dead_detections": null,
+  "impaired_detections": [
+    {
+      "id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "backend_object_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "name": "Blocked connections by destination",
+      "severity": "low",
+      "reasons": [
+        "lag-blind-window"
+      ],
+      "lookback_seconds": 1800,
+      "interval_seconds": 300,
+      "max_lag_seconds": 3573.4300065,
+      "p95_lag_seconds": 3567.4300065,
+      "lag_sources": [
+        "CommonSecurityLog"
+      ],
+      "sources": [
+        "CommonSecurityLog"
+      ]
+    },
+    {
+      "id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "backend_object_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "name": "Outbound denies by source IP in Dublin",
+      "severity": "low",
+      "reasons": [
+        "lag-blind-window"
+      ],
+      "lookback_seconds": 1800,
+      "interval_seconds": 300,
+      "max_lag_seconds": 3573.4300065,
+      "p95_lag_seconds": 3567.4300065,
+      "lag_sources": [
+        "CommonSecurityLog"
+      ],
+      "sources": [
+        "CommonSecurityLog"
+      ]
+    },
+    {
+      "id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "backend_object_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "name": "Outbound denies by source IP in London",
+      "severity": "low",
+      "reasons": [
+        "lag-blind-window"
+      ],
+      "lookback_seconds": 1800,
+      "interval_seconds": 300,
+      "max_lag_seconds": 3573.4300065,
+      "p95_lag_seconds": 3567.4300065,
+      "lag_sources": [
+        "CommonSecurityLog"
+      ],
+      "sources": [
+        "CommonSecurityLog"
+      ]
+    }
+  ],
+  "unmapped_rules": [
+    {
+      "id": "platform-fusion",
+      "rule_id": "BuiltInFusion",
+      "backend_object_id": "platform-fusion",
+      "name": "Advanced Multistage Attack Detection",
+      "severity": "high",
+      "assessment_status": "unsupported",
+      "detail": "Sentinel Fusion alert rules are not assessed"
+    }
+  ],
+  "input_resolutions": [
+    {
+      "rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "logical_rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "backend_object_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "expression": "CommonSecurityLog",
+      "selector_kind": "kql_query",
+      "resolved_sources": [
+        "CommonSecurityLog"
+      ],
+      "resolution_method": "kql+operational_insights_tables",
+      "observed_at": "2026-12-24T11:12:39.494161Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "logical_rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "backend_object_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "selector": "CommonSecurityLog",
+      "expression": "CommonSecurityLog",
+      "diagnostic": true,
+      "selector_kind": "log_analytics_table",
+      "resolved_sources": [
+        "CommonSecurityLog"
+      ],
+      "resolution_method": "kql+operational_insights_tables_diagnostic",
+      "observed_at": "2026-12-24T11:12:39.494161Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "32eb064b-1665-44a2-8511-e1691ae460c6",
+      "logical_rule_id": "32eb064b-1665-44a2-8511-e1691ae460c6",
+      "backend_object_id": "32eb064b-1665-44a2-8511-e1691ae460c6",
+      "expression": "DeadAirSmoke_CL",
+      "selector_kind": "kql_query",
+      "resolved_sources": [
+        "DeadAirSmoke_CL"
+      ],
+      "resolution_method": "kql+operational_insights_tables",
+      "observed_at": "2026-12-24T11:12:39.494157Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "32eb064b-1665-44a2-8511-e1691ae460c6",
+      "logical_rule_id": "32eb064b-1665-44a2-8511-e1691ae460c6",
+      "backend_object_id": "32eb064b-1665-44a2-8511-e1691ae460c6",
+      "selector": "DeadAirSmoke_CL",
+      "expression": "DeadAirSmoke_CL",
+      "diagnostic": true,
+      "selector_kind": "log_analytics_table",
+      "resolved_sources": [
+        "DeadAirSmoke_CL"
+      ],
+      "resolution_method": "kql+operational_insights_tables_diagnostic",
+      "observed_at": "2026-12-24T11:12:39.494157Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "platform-fusion",
+      "logical_rule_id": "BuiltInFusion",
+      "backend_object_id": "platform-fusion",
+      "selector_kind": "kql_query",
+      "resolution_method": "kql_dependency_analysis",
+      "observed_at": "2026-12-24T11:12:39.494156Z",
+      "status": "unsupported",
+      "detail": "Sentinel Fusion alert rules are not assessed"
+    },
+    {
+      "rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "logical_rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "backend_object_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "expression": "CommonSecurityLog",
+      "selector_kind": "kql_query",
+      "resolved_sources": [
+        "CommonSecurityLog"
+      ],
+      "resolution_method": "kql+operational_insights_tables",
+      "observed_at": "2026-12-24T11:12:39.494162Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "logical_rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "backend_object_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "selector": "CommonSecurityLog",
+      "expression": "CommonSecurityLog",
+      "diagnostic": true,
+      "selector_kind": "log_analytics_table",
+      "resolved_sources": [
+        "CommonSecurityLog"
+      ],
+      "resolution_method": "kql+operational_insights_tables_diagnostic",
+      "observed_at": "2026-12-24T11:12:39.494162Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "logical_rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "backend_object_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "expression": "CommonSecurityLog",
+      "selector_kind": "kql_query",
+      "resolved_sources": [
+        "CommonSecurityLog"
+      ],
+      "resolution_method": "kql+operational_insights_tables",
+      "observed_at": "2026-12-24T11:12:39.494167Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "logical_rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "backend_object_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "selector": "CommonSecurityLog",
+      "expression": "CommonSecurityLog",
+      "diagnostic": true,
+      "selector_kind": "log_analytics_table",
+      "resolved_sources": [
+        "CommonSecurityLog"
+      ],
+      "resolution_method": "kql+operational_insights_tables_diagnostic",
+      "observed_at": "2026-12-24T11:12:39.494167Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "db353ab6-a579-4ea7-b11b-0fb335f5a8aa",
+      "logical_rule_id": "db353ab6-a579-4ea7-b11b-0fb335f5a8aa",
+      "backend_object_id": "db353ab6-a579-4ea7-b11b-0fb335f5a8aa",
+      "expression": "DeadAirSmoke_CL",
+      "selector_kind": "kql_query",
+      "resolved_sources": [
+        "DeadAirSmoke_CL"
+      ],
+      "resolution_method": "kql+operational_insights_tables",
+      "observed_at": "2026-12-24T11:12:39.494159Z",
+      "status": "resolved"
+    },
+    {
+      "rule_id": "db353ab6-a579-4ea7-b11b-0fb335f5a8aa",
+      "logical_rule_id": "db353ab6-a579-4ea7-b11b-0fb335f5a8aa",
+      "backend_object_id": "db353ab6-a579-4ea7-b11b-0fb335f5a8aa",
+      "selector": "DeadAirSmoke_CL",
+      "expression": "DeadAirSmoke_CL",
+      "diagnostic": true,
+      "selector_kind": "log_analytics_table",
+      "resolved_sources": [
+        "DeadAirSmoke_CL"
+      ],
+      "resolution_method": "kql+operational_insights_tables_diagnostic",
+      "observed_at": "2026-12-24T11:12:39.494159Z",
+      "status": "resolved"
+    }
+  ],
+  "rule_provenance": [
+    {
+      "rule_id": "BuiltInFusion",
+      "backend_object_id": "platform-fusion",
+      "rule_name": "Advanced Multistage Attack Detection",
+      "provenance": {
+        "id": "platform-template-8a6d7b6e",
+        "name": "Advanced Multistage Attack Detection",
+        "kind": "sentinel_alert_rule_template",
+        "scope": "lab-workspace"
+      },
+      "status": "incomplete",
+      "method": "arm-alert-rule-template",
+      "observed_at": "2026-12-24T11:12:44.037467Z",
+      "detail": "template version metadata is incomplete"
+    }
+  ],
+  "rule_source_freshness": [
+    {
+      "rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "backend_object_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "rule_name": "Outbound denies by source IP in London",
+      "source": "CommonSecurityLog",
+      "fields": [
+        "DeviceAction",
+        "DeviceName"
+      ],
+      "status": "assessed",
+      "method": "bounded-predicate-max-event-time",
+      "observed_at": "2026-12-24T11:12:41.251758Z",
+      "window_seconds": 86400,
+      "last_event": "2026-12-24T10:12:22Z",
+      "freshness_status": "stale",
+      "age_seconds": 3625.315609
+    },
+    {
+      "rule_id": "32eb064b-1665-44a2-8511-e1691ae460c6",
+      "backend_object_id": "32eb064b-1665-44a2-8511-e1691ae460c6",
+      "rule_name": "Smoke stale device Scheduled",
+      "source": "DeadAirSmoke_CL",
+      "fields": [
+        "DeviceName"
+      ],
+      "status": "assessed",
+      "method": "bounded-predicate-max-event-time",
+      "observed_at": "2026-12-24T11:12:41.574862Z",
+      "window_seconds": 86400,
+      "last_event": "2026-12-24T10:45:24Z",
+      "freshness_status": "ok",
+      "age_seconds": 1643.31561
+    },
+    {
+      "rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "backend_object_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "rule_name": "Outbound denies by source IP in Dublin",
+      "source": "CommonSecurityLog",
+      "fields": [
+        "DeviceAction",
+        "DeviceName"
+      ],
+      "status": "assessed",
+      "method": "bounded-predicate-max-event-time",
+      "observed_at": "2026-12-24T11:12:42.761562Z",
+      "window_seconds": 86400,
+      "last_event": "2026-12-24T11:08:22Z",
+      "freshness_status": "ok",
+      "age_seconds": 265.31561
+    },
+    {
+      "rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "backend_object_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "rule_name": "Blocked connections by destination",
+      "source": "CommonSecurityLog",
+      "fields": [
+        "DeviceAction"
+      ],
+      "status": "assessed",
+      "method": "bounded-predicate-max-event-time",
+      "observed_at": "2026-12-24T11:12:43.640088Z",
+      "window_seconds": 86400,
+      "last_event": "2026-12-24T11:08:22Z",
+      "freshness_status": "ok",
+      "age_seconds": 265.31561
+    }
+  ],
+  "unused_telemetry": null,
+  "findings": [
+    {
+      "id": "finding-529f7117e6006583afbe",
+      "class": "impaired-detection",
+      "reason": "lag-blind-window",
+      "rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "backend_object_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+      "rule_name": "Outbound denies by source IP in London",
+      "severity": "low",
+      "source": "CommonSecurityLog",
+      "first_seen": "2026-12-24T11:12:47.315488Z",
+      "last_seen": "2026-12-24T11:12:47.315488Z",
+      "occurrences": 1,
+      "gates": false
+    },
+    {
+      "id": "finding-70fa430db6392b88cb45",
+      "class": "impaired-detection",
+      "reason": "lag-blind-window",
+      "rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "backend_object_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+      "rule_name": "Blocked connections by destination",
+      "severity": "low",
+      "source": "CommonSecurityLog",
+      "first_seen": "2026-12-24T11:12:47.315488Z",
+      "last_seen": "2026-12-24T11:12:47.315488Z",
+      "occurrences": 1,
+      "gates": false
+    },
+    {
+      "id": "finding-b5d535ebfeb0619c759a",
+      "class": "impaired-detection",
+      "reason": "lag-blind-window",
+      "rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "backend_object_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+      "rule_name": "Outbound denies by source IP in Dublin",
+      "severity": "low",
+      "source": "CommonSecurityLog",
+      "first_seen": "2026-12-24T11:12:47.315488Z",
+      "last_seen": "2026-12-24T11:12:47.315488Z",
+      "occurrences": 1,
+      "gates": false
+    },
+    {
+      "id": "finding-dca917e855cf9d820804",
+      "class": "producer-stale",
+      "reason": "feed-quiet",
+      "source": "CommonSecurityLog",
+      "dependency": "london-edge",
+      "first_seen": "2026-12-24T11:12:47.315488Z",
+      "last_seen": "2026-12-24T11:12:47.315488Z",
+      "occurrences": 1,
+      "gates": true
+    }
+  ],
+  "policy": {
+    "version": 1,
+    "gate_classes": [
+      "producer-stale"
+    ],
+    "accepted_active": 0
+  },
+  "source_impacts": [
+    {
+      "source": "CommonSecurityLog",
+      "status": "ok",
+      "first_check": "Check collector queues and event timestamps against the rule's lookback window.",
+      "ingest_lag": {
+        "status": "assessed",
+        "method": "paired-timegenerated-ingestion_time",
+        "observed_at": "2026-12-24T11:12:39.828746Z",
+        "window_seconds": 86400,
+        "sample_count": 40,
+        "p95_seconds": 3567.4300065,
+        "max_seconds": 3573.4300065
+      },
+      "volume": {
+        "status": "unknown"
+      },
+      "freshness": [
+        {
+          "basis": "event_time",
+          "status": "assessed",
+          "freshness_status": "ok",
+          "observed_at": "2026-12-24T11:12:39.496045Z",
+          "last_event": "2026-12-24T11:08:22Z",
+          "window_seconds": 86400,
+          "age_seconds": 265.315929,
+          "method": "bounded-max-event-time"
+        }
+      ],
+      "detections": [
+        {
+          "rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+          "backend_object_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+          "name": "Blocked connections by destination",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        },
+        {
+          "rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+          "backend_object_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+          "name": "Outbound denies by source IP in Dublin",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        },
+        {
+          "rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+          "backend_object_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+          "name": "Outbound denies by source IP in London",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        }
+      ]
+    }
+  ],
+  "producers": [
+    {
+      "id": "dublin-edge",
+      "source": "CommonSecurityLog",
+      "owner": "Network operations",
+      "max_stale_seconds": 900,
+      "observation": {
+        "basis": "event_time",
+        "status": "assessed",
+        "freshness_status": "ok",
+        "observed_at": "2026-12-24T11:12:44.813664Z",
+        "last_event": "2026-12-24T11:08:22Z",
+        "window_seconds": 86400,
+        "age_seconds": 265.315945,
+        "method": "bounded-predicate-max-event-time"
+      },
+      "comparison": {
+        "basis": "ingestion_time",
+        "status": "assessed",
+        "freshness_status": "ok",
+        "observed_at": "2026-12-24T11:12:45.415314Z",
+        "last_event": "2026-12-24T11:10:58.4300065Z",
+        "window_seconds": 86400,
+        "age_seconds": 108.8859385,
+        "method": "bounded-predicate-max-ingestion-time"
+      },
+      "field_presence": {
+        "field": "SourceIP",
+        "min_events": 10,
+        "min_percent": 80,
+        "status": "assessed",
+        "observed_at": "2026-12-24T11:12:46.053004Z",
+        "window_seconds": 900,
+        "events": 20,
+        "with_value": 0,
+        "method": "nonempty",
+        "verdict": "below_threshold"
+      },
+      "confirmed_detections": [
+        {
+          "rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+          "backend_object_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+          "name": "Outbound denies by source IP in Dublin",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        }
+      ],
+      "other_table_consumers": [
+        {
+          "rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+          "backend_object_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+          "name": "Blocked connections by destination",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        },
+        {
+          "rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+          "backend_object_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+          "name": "Outbound denies by source IP in London",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        }
+      ]
+    },
+    {
+      "id": "london-edge",
+      "source": "CommonSecurityLog",
+      "owner": "Network operations",
+      "max_stale_seconds": 900,
+      "observation": {
+        "basis": "event_time",
+        "status": "assessed",
+        "freshness_status": "stale",
+        "observed_at": "2026-12-24T11:12:45.080883Z",
+        "last_event": "2026-12-24T10:12:22Z",
+        "window_seconds": 86400,
+        "age_seconds": 3625.315944,
+        "method": "bounded-predicate-max-event-time"
+      },
+      "comparison": {
+        "basis": "ingestion_time",
+        "status": "assessed",
+        "freshness_status": "ok",
+        "observed_at": "2026-12-24T11:12:45.686819Z",
+        "last_event": "2026-12-24T11:10:58.4300065Z",
+        "window_seconds": 86400,
+        "age_seconds": 108.8859375,
+        "method": "bounded-predicate-max-ingestion-time"
+      },
+      "confirmed_detections": [
+        {
+          "rule_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+          "backend_object_id": "221a39f0-846e-5771-a5ac-65b2fcd241af",
+          "name": "Outbound denies by source IP in London",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        }
+      ],
+      "other_table_consumers": [
+        {
+          "rule_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+          "backend_object_id": "d4b63044-7d7b-52a6-be98-abb113cb2a82",
+          "name": "Blocked connections by destination",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        },
+        {
+          "rule_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+          "backend_object_id": "cbf9508f-bb4b-566a-aa04-da0419c69012",
+          "name": "Outbound denies by source IP in Dublin",
+          "severity": "low",
+          "basis": "event_time",
+          "status": "impaired",
+          "ingest_lag_margin_seconds": 1500
+        }
+      ]
+    }
+  ]
+}

@@ -3,13 +3,13 @@ package report
 import (
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/alephnull-sh/deadair/internal/backend"
 	"github.com/alephnull-sh/deadair/internal/graph"
 	"github.com/alephnull-sh/deadair/internal/health"
 	redactpkg "github.com/alephnull-sh/deadair/internal/redact"
+	"github.com/alephnull-sh/deadair/internal/state"
 )
 
 // SourceImpact keeps confirmed consumers beside the observations that an
@@ -30,17 +30,23 @@ type SourceImpact struct {
 }
 
 type SourceConsumer struct {
-	RuleID          string                 `json:"rule_id"`
-	BackendObjectID string                 `json:"backend_object_id,omitempty"`
-	Name            string                 `json:"name"`
-	Severity        string                 `json:"severity"`
-	Basis           backend.FreshnessBasis `json:"basis"`
-	Status          string                 `json:"status"`
-	URL             string                 `json:"url,omitempty"`
+	RuleID                 string                 `json:"rule_id"`
+	BackendObjectID        string                 `json:"backend_object_id,omitempty"`
+	Name                   string                 `json:"name"`
+	Severity               string                 `json:"severity"`
+	Basis                  backend.FreshnessBasis `json:"basis"`
+	ClockModifier          string                 `json:"clock_modifier,omitempty"`
+	Status                 string                 `json:"status"`
+	URL                    string                 `json:"url,omitempty"`
+	IngestLagMarginSeconds *float64               `json:"ingest_lag_margin_seconds,omitempty"`
+
+	// FilteredInput marks a parser-supported slice even if no probe returned.
+	FilteredInput bool `json:"filtered_input,omitempty"`
 }
 
 type SourceObservation struct {
 	Basis            backend.FreshnessBasis `json:"basis"`
+	ClockModifier    string                 `json:"clock_modifier,omitempty"`
 	Status           backend.EvidenceStatus `json:"status"`
 	FreshnessStatus  string                 `json:"freshness_status"`
 	ObservedAt       time.Time              `json:"observed_at"`
@@ -53,16 +59,40 @@ type SourceObservation struct {
 	Detail           string                 `json:"detail,omitempty"`
 }
 
-func ruleClock(rule backend.Rule) backend.FreshnessBasis {
-	if strings.EqualFold(strings.TrimSpace(rule.TimestampOverride), "ingestion_time()") {
-		return backend.FreshnessIngestionTime
+// Keep the two v1 basis values. An optional qualifier distinguishes Elastic
+// rules sharing an index but using different override fallback settings.
+func reportClock(clock backend.FreshnessBasis) (backend.FreshnessBasis, string) {
+	switch clock {
+	case backend.FreshnessIngestionFallback:
+		return backend.FreshnessIngestionTime, "event_time_fallback"
+	case backend.FreshnessUnsupported:
+		return backend.FreshnessEventTime, "unsupported_override"
+	default:
+		return clock, ""
 	}
-	return backend.FreshnessEventTime
+}
+
+func effectiveClock(basis backend.FreshnessBasis, modifier string) backend.FreshnessBasis {
+	switch {
+	case modifier == "":
+		return basis
+	case basis == backend.FreshnessIngestionTime && modifier == "event_time_fallback":
+		return backend.FreshnessIngestionFallback
+	default:
+		return backend.FreshnessUnsupported
+	}
+}
+
+func (s SourceConsumer) Clock() backend.FreshnessBasis {
+	return effectiveClock(s.Basis, s.ClockModifier)
+}
+func (s SourceObservation) Clock() backend.FreshnessBasis {
+	return effectiveClock(s.Basis, s.ClockModifier)
 }
 
 func assessRuleClock(source backend.Source, rule backend.Rule, check health.Check, policy *Policy) health.Assessment {
 	if len(source.Freshness.Clocks) > 0 {
-		item, ok := source.Freshness.Clocks[ruleClock(rule)]
+		item, ok := source.Freshness.Clocks[rule.Clock()]
 		if !ok || item.Status != backend.EvidenceAssessed {
 			return health.Assessment{Status: health.StatusUnknown}
 		}
@@ -76,7 +106,8 @@ func sourceObservation(source backend.Source, basis backend.FreshnessBasis, item
 	if item.Status == "" {
 		item.Status = backend.EvidenceUnavailable
 	}
-	out := SourceObservation{Basis: basis, Status: item.Status, ObservedAt: item.ObservedAt,
+	basis, modifier := reportClock(basis)
+	out := SourceObservation{Basis: basis, ClockModifier: modifier, Status: item.Status, ObservedAt: item.ObservedAt,
 		WindowSeconds: item.Window.Seconds(), Method: item.Method, Detail: item.Detail, FreshnessStatus: "unknown"}
 	if item.Status != backend.EvidenceAssessed {
 		return out
@@ -95,20 +126,39 @@ func sourceObservation(source backend.Source, basis backend.FreshnessBasis, item
 }
 
 func buildSourceImpacts(r *Report, g *graph.Graph, opts BuildOptions) []SourceImpact {
-	rules := make(map[string]backend.Rule, len(g.Rules))
-	for _, rule := range g.Rules {
-		rules[rule.ID] = rule
+	type consumerRule struct {
+		*backend.Rule
+		ingestLagMarginSeconds *float64
 	}
-	statuses := make(map[string]string)
+	rules := make(map[string]consumerRule, len(g.Rules))
+	for i := range g.Rules {
+		rule := &g.Rules[i]
+		if !rule.Enabled {
+			continue
+		}
+		consumer := consumerRule{Rule: rule}
+		if margin, ok := ingestLagMargin(*rule); ok {
+			seconds := margin.Seconds()
+			consumer.ingestLagMarginSeconds = &seconds
+		}
+		rules[rule.ID] = consumer
+	}
+	statuses := make(map[string]string, len(r.DeadDetections)+len(r.ImpairedDetections)+len(r.UnmappedRules)+len(r.RemoteRules))
 	for _, rule := range r.DeadDetections {
 		statuses[logicalDetectionRuleID(rule.ID, rule.RuleID)] = "cannot_fire"
 	}
 	for _, rule := range r.ImpairedDetections {
 		statuses[logicalDetectionRuleID(rule.ID, rule.RuleID)] = "impaired"
 	}
-	healthBySource := make(map[string]SourceHealth, len(r.Sources))
-	for _, item := range r.Sources {
-		healthBySource[item.Name] = item
+	// An unresolved input takes precedence over the known local inputs.
+	for _, group := range [][]RuleRef{r.UnmappedRules, r.RemoteRules} {
+		for _, rule := range group {
+			statuses[logicalDetectionRuleID(rule.ID, rule.RuleID)] = "unassessed"
+		}
+	}
+	healthBySource := make(map[string]*SourceHealth, len(r.Sources))
+	for i := range r.Sources {
+		healthBySource[r.Sources[i].Name] = &r.Sources[i]
 	}
 	missingBySource := make(map[string]map[string]bool)
 	for _, evidence := range r.RequiredFieldEvidence {
@@ -136,14 +186,24 @@ func buildSourceImpacts(r *Report, g *graph.Graph, opts BuildOptions) []SourceIm
 			producerSources[producer.Source] = true
 		}
 	}
-	var out []SourceImpact
+	capacity := len(g.Sources)
+	if opts.Scope != nil {
+		capacity = min(capacity, len(opts.Scope)+len(producerSources))
+	}
+	out := make([]SourceImpact, 0, capacity)
 	for _, source := range g.Sources {
-		if opts.Scope != nil && !opts.Scope[source.Name] && !producerSources[source.Name] {
+		visible := opts.Scope == nil || opts.Scope[source.Name]
+		present := visible || producerSources[source.Name]
+		ids := g.RulesFor(source.Name)
+		if !present && len(ids) == 0 {
 			continue
 		}
 		check := opts.Check
 		check.MaxStale = opts.Policy.MaxStaleFor(source.Name, check.MaxStale)
-		impact := SourceImpact{Source: source.Name, Status: string(check.Evaluate(source).Status)}
+		impact := SourceImpact{Source: source.Name}
+		if present {
+			impact.Status = string(check.Evaluate(source).Status)
+		}
 		if health, ok := healthBySource[source.Name]; ok {
 			if health.IngestLag != nil {
 				lag := *health.IngestLag
@@ -164,14 +224,16 @@ func buildSourceImpacts(r *Report, g *graph.Graph, opts BuildOptions) []SourceIm
 					impact.FirstCheck = "Review the changed field mapping and recent integration updates."
 				}
 			}
+		} else if !visible {
+			impact.IngestLag = reportIngestLag(source.IngestLag)
 		}
-		if opts.SourceURL != nil {
+		if present && opts.SourceURL != nil {
 			impact.URL = opts.SourceURL(source.Name)
 		}
 		if impact.Status == "empty" {
 			impact.FirstCheck = "Check whether the sender is configured to deliver events to this source."
 		}
-		if opts.Policy != nil {
+		if present && opts.Policy != nil {
 			for _, p := range opts.Policy.Sources {
 				if graph.Match(p.Pattern, source.Name) {
 					impact.Owner, impact.Runbook = p.Owner, p.Runbook
@@ -179,39 +241,63 @@ func buildSourceImpacts(r *Report, g *graph.Graph, opts BuildOptions) []SourceIm
 				}
 			}
 		}
-		for _, basis := range []backend.FreshnessBasis{backend.FreshnessEventTime, backend.FreshnessIngestionTime} {
-			if item, ok := source.Freshness.Clocks[basis]; ok {
-				impact.Freshness = append(impact.Freshness, sourceObservation(source, basis, item, check))
-			}
-		}
-		for _, id := range g.RulesFor(source.Name) {
-			rule := rules[id]
-			if !rule.Enabled {
+		measuredLag := impact.IngestLag != nil && impact.IngestLag.Status == backend.EvidenceAssessed && impact.IngestLag.SampleCount > 0
+		for _, id := range ids {
+			rule, enabled := rules[id]
+			if !enabled {
 				continue
+			}
+			if impact.Detections == nil {
+				impact.Detections = make([]SourceConsumer, 0, len(ids))
 			}
 			status := statuses[id]
 			if status == "" {
 				status = "consumes_source"
 			}
-			if ruleInputUncertain(r, id) {
+			basis, modifier := reportClock(rule.Clock())
+			if modifier == "unsupported_override" && status == "consumes_source" {
 				status = "unassessed"
 			}
-			impact.Detections = append(impact.Detections, SourceConsumer{RuleID: id,
-				BackendObjectID: rule.BackendObjectID, Name: rule.Name, Severity: rule.Severity, Basis: ruleClock(rule), Status: status})
-			if opts.RuleURL != nil {
-				impact.Detections[len(impact.Detections)-1].URL = opts.RuleURL(rule)
+			consumer := SourceConsumer{RuleID: id, BackendObjectID: rule.BackendObjectID, Name: rule.Name,
+				Severity: rule.Severity, Basis: basis, ClockModifier: modifier, Status: status}
+			if measuredLag {
+				consumer.IngestLagMarginSeconds = rule.ingestLagMarginSeconds
+			}
+			if present && opts.RuleURL != nil {
+				consumer.URL = opts.RuleURL(*rule.Rule)
+			}
+			impact.Detections = append(impact.Detections, consumer)
+		}
+		if !present && len(impact.Detections) == 0 {
+			continue
+		}
+		for _, basis := range []backend.FreshnessBasis{backend.FreshnessEventTime, backend.FreshnessIngestionTime, backend.FreshnessIngestionFallback, backend.FreshnessUnsupported} {
+			if item, ok := source.Freshness.Clocks[basis]; ok {
+				impact.Freshness = append(impact.Freshness, sourceObservation(source, basis, item, check))
 			}
 		}
 		if len(impact.Freshness) == 0 {
-			basis := backend.FreshnessEventTime
-			if len(impact.Detections) > 0 {
-				basis = impact.Detections[0].Basis
-			}
 			item := source.Freshness
+			basis := backend.FreshnessEventTime
+			if item.Method == "bounded-max-ingestion-time" {
+				basis = backend.FreshnessIngestionTime
+			}
 			if item.Status == "" && (!source.LastEvent.IsZero() || source.Docs == 0) {
 				item = backend.FreshnessEvidence{Status: backend.EvidenceAssessed, LastEvent: source.LastEvent, ObservedAt: r.GeneratedAt, Method: "source-inventory"}
 			}
 			impact.Freshness = append(impact.Freshness, sourceObservation(source, basis, item, check))
+		}
+		if !visible && len(impact.Detections) > 0 {
+			r.recordScopedRuleInput(impact)
+			// A producer on an excluded source retains its dependency links.
+			// The source's lag belongs only to the rule recovery evidence.
+			impact.IngestLag = nil
+			for i := range impact.Detections {
+				impact.Detections[i].IngestLagMarginSeconds = nil
+			}
+		}
+		if !present {
+			continue
 		}
 		for _, observation := range impact.Freshness {
 			if observation.FreshnessStatus == "stale" {
@@ -258,6 +344,24 @@ func buildSourceImpacts(r *Report, g *graph.Graph, opts BuildOptions) []SourceIm
 		return a.Source < b.Source
 	})
 	return out
+}
+
+func (r *Report) ingestLagBaselines() map[ruleSource]*state.IngestLagBaseline {
+	baselines := make(map[ruleSource]*state.IngestLagBaseline)
+	for source := range r.recoverySourceImpacts {
+		lag := source.IngestLag
+		if !validLagMeasurement(lag, r.GeneratedAt) {
+			continue
+		}
+		for _, consumer := range source.Detections {
+			if margin, ok := lagConsumerMargin(consumer); ok && lag.P95Seconds > margin {
+				baselines[ruleSource{consumer.RuleID, source.Source}] = &state.IngestLagBaseline{
+					WindowSeconds: lag.WindowSeconds, MarginSeconds: &margin, SampleCount: lag.SampleCount,
+				}
+			}
+		}
+	}
+	return baselines
 }
 
 func (r *Report) redactSourceImpacts(redactor *redactpkg.Redactor) {

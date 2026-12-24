@@ -79,6 +79,11 @@
       "items": { "$ref": "#/$defs/summaryRuleRun" }
     },
     "source_impacts": { "type": "array", "items": { "$ref": "#/$defs/sourceImpact" } },
+    "scoped_rule_inputs": {
+      "type": "array",
+      "description": "Evidence for verifying rule recovery on inputs outside the source listing.",
+      "items": { "$ref": "#/$defs/scopedRuleInput" }
+    },
     "producers": { "type": "array", "items": { "$ref": "#/$defs/producerHealth" } },
     "unused_telemetry": {
       "type": ["array", "null"],
@@ -105,6 +110,7 @@
       "required": ["basis", "status", "freshness_status", "observed_at"],
       "properties": {
         "basis": { "type": "string", "enum": ["event_time", "ingestion_time"] },
+        "clock_modifier": { "type": "string", "enum": ["event_time_fallback", "unsupported_override"] },
         "status": { "type": "string", "enum": ["assessed", "disabled", "incomplete", "unavailable"] },
         "freshness_status": { "type": "string", "enum": ["ok", "stale", "empty", "unknown", "maintenance"] },
         "observed_at": { "type": "string", "format": "date-time" },
@@ -127,7 +133,10 @@
         "name": { "type": "string" },
         "severity": { "type": "string" },
         "basis": { "type": "string", "enum": ["event_time", "ingestion_time"] },
+        "clock_modifier": { "type": "string", "enum": ["event_time_fallback", "unsupported_override"] },
+        "filtered_input": { "type": "boolean", "description": "The rule has a single parser-supported filter on this source." },
         "status": { "type": "string", "enum": ["consumes_source", "cannot_fire", "impaired", "unassessed"] },
+        "ingest_lag_margin_seconds": { "type": "number", "minimum": 0 },
         "url": { "type": "string" }
       },
       "additionalProperties": true
@@ -151,6 +160,32 @@
       },
       "additionalProperties": true
     },
+    "scopedRuleInput": {
+      "type": "object",
+      "required": ["source", "consumers"],
+      "properties": {
+        "source": { "type": "string" },
+        "ingest_lag": { "$ref": "#/$defs/ingestLagHealth" },
+        "freshness": { "type": "array", "items": { "$ref": "#/$defs/sourceObservation" } },
+        "consumers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule_id", "basis", "status"],
+            "properties": {
+              "rule_id": { "type": "string" },
+              "basis": { "type": "string", "enum": ["event_time", "ingestion_time"] },
+              "clock_modifier": { "type": "string", "enum": ["event_time_fallback", "unsupported_override"] },
+              "status": { "type": "string", "enum": ["consumes_source", "cannot_fire", "impaired", "unassessed"] },
+              "filtered_input": { "type": "boolean" },
+              "ingest_lag_margin_seconds": { "type": "number", "minimum": 0 }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
     "producerHealth": {
       "type": "object",
       "required": ["id", "source", "max_stale_seconds", "observation"],
@@ -161,8 +196,28 @@
         "runbook": { "type": "string" },
         "max_stale_seconds": { "type": "number", "exclusiveMinimum": 0 },
         "observation": { "$ref": "#/$defs/sourceObservation" },
+        "comparison": { "$ref": "#/$defs/sourceObservation" },
+        "field_presence": { "$ref": "#/$defs/fieldPresenceHealth" },
         "confirmed_detections": { "type": "array", "items": { "$ref": "#/$defs/sourceConsumer" } },
         "other_table_consumers": { "type": "array", "items": { "$ref": "#/$defs/sourceConsumer" } }
+      },
+      "additionalProperties": true
+    },
+    "fieldPresenceHealth": {
+      "type": "object",
+      "required": ["field", "min_events", "min_percent", "status", "observed_at", "window_seconds", "events", "with_value", "verdict"],
+      "properties": {
+        "field": { "type": "string", "minLength": 1 },
+        "min_events": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "min_percent": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "status": { "$ref": "#/$defs/evidenceStatus" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "window_seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "events": { "type": "integer", "minimum": 0 },
+        "with_value": { "type": "integer", "minimum": 0 },
+        "method": { "type": "string", "enum": ["indexed", "nonempty"] },
+        "detail": { "type": "string" },
+        "verdict": { "type": "string", "enum": ["within_threshold", "below_threshold", "insufficient_data", "unknown"] }
       },
       "additionalProperties": true
     },
@@ -206,6 +261,17 @@
         "severity": { "type": "string" },
         "source": { "type": "string" },
         "dependency": { "type": "string" },
+        "predicate_fingerprint": { "$ref": "#/$defs/predicateFingerprint" },
+        "ingest_lag_baseline": {
+          "type": "object",
+          "required": ["window_seconds", "margin_seconds", "sample_count"],
+          "properties": {
+            "window_seconds": { "type": "number", "exclusiveMinimum": 0 },
+            "margin_seconds": { "type": "number", "minimum": 0 },
+            "sample_count": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": true
+        },
         "first_seen": { "type": "string", "format": "date-time" },
         "last_seen": { "type": "string", "format": "date-time" },
         "occurrences": { "type": "integer", "minimum": 1 },
@@ -661,6 +727,11 @@
       },
       "additionalProperties": true
     },
+    "predicateFingerprint": {
+      "description": "Opaque comparison identifier for a single rule, source, clock and parsed filter.",
+      "type": "string",
+      "pattern": "^filter-([0-9a-f]{12}|[0-9a-f]{32})$"
+    },
     "ruleSourceFreshness": {
       "type": "object",
       "required": ["rule_id", "source", "status", "observed_at", "freshness_status"],
@@ -670,6 +741,7 @@
         "rule_name": { "type": "string" },
         "source": { "type": "string" },
         "fields": { "type": "array", "items": { "type": "string" } },
+        "predicate_fingerprint": { "$ref": "#/$defs/predicateFingerprint" },
         "status": { "$ref": "#/$defs/evidenceStatus" },
         "method": { "type": "string" },
         "observed_at": { "type": "string", "format": "date-time" },

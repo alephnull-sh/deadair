@@ -20,11 +20,11 @@
         document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#111214" : "#fdfcfa";
       })();
     </script>
-    <title>{{ page.title | default: site.title }}</title>
-    <meta name="description" content="{{ page.description | default: site.description }}">
-    <meta name="author" content="{{ page.author | default: site.author }}">
-    <meta property="og:title" content="{{ page.title | default: site.title }}">
-    <meta property="og:description" content="{{ page.description | default: site.description }}">
+    <title>{{ page.title | default: site.title | escape }}{% if page.title and page.title != site.title %} · deadair{% endif %}</title>
+    <meta name="description" content="{{ page.description | default: site.description | escape }}">
+    <meta name="author" content="{{ page.author | default: site.author | escape }}">
+    <meta property="og:title" content="{{ page.title | default: site.title | escape }}">
+    <meta property="og:description" content="{{ page.description | default: site.description | escape }}">
     <meta property="og:type" content="{% if page.date %}article{% else %}website{% endif %}">
     <meta property="og:url" content="{{ page.url | absolute_url }}">
     <meta name="twitter:card" content="summary_large_image">
@@ -57,6 +57,9 @@
       <div class="header-inner">
         <a class="brand" href="{{ '/' | relative_url }}">deadair</a>
         <nav class="site-nav" aria-label="Primary">
+          <a href="{{ '/examples/' | relative_url }}"{% if page.url == '/examples/' %} aria-current="page"{% endif %}>Examples</a>
+          <a href="{{ '/usage/' | relative_url }}"{% if page.url == '/usage/' %} aria-current="page"{% endif %}>CLI guide</a>
+          <a href="{{ '/investigate/' | relative_url }}"{% if page.url == '/investigate/' %} aria-current="page"{% endif %}>Investigate</a>
           <a href="https://github.com/alephnull-sh/deadair">GitHub</a>
           <button class="theme-toggle" type="button" aria-label="Switch to dark theme" title="Switch to dark theme">
             <span class="theme-icon-dark" aria-hidden="true">&#9789;</span>
@@ -70,25 +73,27 @@
       {% if page.cover %}
       <section class="cover">
         <div class="cover-inner">
-          <p class="cover-kicker">Detection engineering · write-up</p>
+          <p class="cover-kicker">Detection engineering</p>
           <h1>{{ page.title }}</h1>
           <p class="cover-deck">{{ page.description }}</p>
-          <p class="cover-byline">By <a rel="author" href="https://github.com/alephnull-sh">{{ page.author | default: site.author }}</a> · {{ page.date | date: "%B %Y" }}{% if page.updated %} · updated {{ page.updated | date: "%B %Y" }}{% endif %}</p>
-          <p class="cover-support">Read-only coverage checks for Elastic Security, OpenSearch Security Analytics, and Microsoft Sentinel.</p>
-          <a class="cover-cta" href="https://github.com/alephnull-sh/deadair">deadair on GitHub →</a>
+          <p class="cover-byline">By <a rel="author" href="https://github.com/alephnull-sh">{{ page.author | default: site.author | escape }}</a> · {{ page.date | date: "%B %Y" }}{% if page.updated %} · updated {{ page.updated | date: "%B %Y" }}{% endif %}</p>
+          <div class="cover-links">
+            <a class="cover-cta" href="{{ '/' | relative_url }}#firewall-replay">Watch the firewall replay</a>
+            <a href="https://github.com/alephnull-sh/deadair">deadair on GitHub</a>
+          </div>
         </div>
       </section>
       {% endif %}
 
-      <article class="post shell" id="read">
+      <article class="post shell{% unless page.cover %} guide{% endunless %}" id="read">
         <div class="post-body">{{ content }}</div>
       </article>
     </main>
 
     <footer class="site-footer">
       <div class="footer-inner">
-        <span>Apache-2.0 · read-only · no phone-home</span>
-        <span><a href="https://github.com/alephnull-sh/deadair">github.com/alephnull-sh/deadair</a></span>
+        <span><a href="https://github.com/alephnull-sh/deadair/releases/latest">Download deadair</a> · <a href="{{ '/validation/' | relative_url }}">What's tested</a></span>
+        <span><a href="https://github.com/alephnull-sh/deadair">github.com/alephnull-sh/deadair</a> · Apache-2.0</span>
       </div>
     </footer>
     <script>
