@@ -1,15 +1,8 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-    <img alt="deadair - SIEM detection coverage health" src="docs/assets/banner-light.svg" width="760">
+    <img alt="deadair" src="docs/assets/banner-light.svg" width="640">
   </picture>
-</p>
-
-<p align="center">
-  <a href="https://github.com/alephnull-sh/deadair/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/alephnull-sh/deadair/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/alephnull-sh/deadair/releases"><img alt="Release" src="https://img.shields.io/github/v/release/alephnull-sh/deadair"></a>
-  <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-00ADD8">
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
 <p align="center">
@@ -21,6 +14,11 @@
   <a href="https://github.com/alephnull-sh/deadair/releases/latest"><strong>Download deadair</strong></a> ·
   <a href="https://alephnull-sh.github.io/deadair/examples/sample-report.html">Open a sample report</a> ·
   <a href="#connect-a-siem">Connect a SIEM</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/alephnull-sh/deadair/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/alephnull-sh/deadair?style=flat&amp;color=286da8"></a>
+  <a href="https://github.com/alephnull-sh/deadair/actions/workflows/ci.yml"><img alt="Build and test status" src="https://github.com/alephnull-sh/deadair/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
 <p align="center">
@@ -61,6 +59,8 @@ The rule searches `winlogbeat-sysmon-*`. Nothing in the lab matched that pattern
 
 <details>
 <summary>Install with Go</summary>
+
+Use Go 1.27.5 or later.
 
 ```sh
 go install github.com/alephnull-sh/deadair/cmd/deadair@latest
@@ -171,4 +171,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for what to include.
 
 ## License
 
-Apache-2.0.
+[Apache-2.0](LICENSE).
