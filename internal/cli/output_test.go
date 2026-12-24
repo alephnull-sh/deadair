@@ -88,6 +88,25 @@ func TestTerminalColorDoesNotChangePlainOutput(t *testing.T) {
 	}
 }
 
+func TestInteractiveOutputHonorsCI(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("CI", "false")
+	device, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close()
+	if !interactiveOutput(device) {
+		t.Skip("the null device does not report itself as a character device")
+	}
+	for _, ci := range []string{"true", "1"} {
+		t.Setenv("CI", ci)
+		if interactiveOutput(device) {
+			t.Errorf("CI=%s enabled interactive output", ci)
+		}
+	}
+}
+
 func TestSentinelSignalsKeepGateResultHonest(t *testing.T) {
 	generatedAt := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	runAt := generatedAt.Add(-18 * time.Minute)
@@ -265,7 +284,7 @@ func TestPrintSummaryUsesPlainLanguageReasons(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	printSummary(&output, r)
+	printSummary(&output, r, "", false)
 	for _, want := range []string{
 		"Legacy netflow rule — no matching source",
 		"Winlog suspicious logon — all matching sources stale or empty",
@@ -456,7 +475,7 @@ func TestPrintSummaryShowsPartialInputWithoutCallingItDead(t *testing.T) {
 		}},
 	}
 	var output bytes.Buffer
-	printSummary(&output, r)
+	printSummary(&output, r, "", false)
 	for _, want := range []string{"partial input coverage: 1 selector", "Migrating input — missing selector: logs-legacy-*"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("summary missing %q:\n%s", want, output.String())

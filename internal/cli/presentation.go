@@ -85,7 +85,8 @@ func sourceAttentionExcept(r *report.Report, shown func(class, name string) bool
 }
 
 func interactiveOutput(w io.Writer) bool {
-	if os.Getenv("TERM") == "dumb" {
+	ci := os.Getenv("CI")
+	if os.Getenv("TERM") == "dumb" || ci == "1" || strings.EqualFold(ci, "true") {
 		return false
 	}
 	f, ok := w.(*os.File)

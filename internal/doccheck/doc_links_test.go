@@ -152,7 +152,7 @@ func TestPublicDocumentation(t *testing.T) {
 		{"docs/examples/elastic", "after.json before.json events.json policy.json", false},
 		{"docs/examples/opensearch", "after.json before.json events.json policy.json", false},
 		{"docs/examples/scale", "scan.cast scan.json", false},
-		{"docs/examples/sentinel", "after.json before.json events.json policy.json feed-policy.json", false},
+		{"docs/examples/sentinel", "after.json before.json events.json policy.json feed-policy.json report.html", false},
 		// The report contract tests also check the schema IDs and repository copies.
 		{"docs/schemas", "report-v1.schema.json fleet-report-v1.schema.json", false},
 	} {
@@ -172,6 +172,7 @@ func TestPublicDocumentation(t *testing.T) {
 		pagesOrigin + pagesBase + "/",
 		pagesOrigin + pagesBase + "/#elastic-demo",
 		pagesOrigin + pagesBase + "/#sentinel-demo",
+		pagesOrigin + pagesBase + "/examples/sentinel/report.html#producers-heading",
 		githubRepo + "/releases",
 	} {
 		if !slices.Contains(readme.links, link) {

@@ -11,10 +11,10 @@ import (
 // CollectOpenSearch uses the field mappings API available to OpenSearch's
 // read role. OpenSearch field capabilities supplies the parent type proof.
 func CollectOpenSearch(ctx context.Context, do requester, producers []backend.ProducerExpectation) ([]backend.ProducerEvidence, error) {
-	return collect(ctx, do, producers, readOpenSearchFieldMappings)
+	return client{do: do, openSearch: true}.collect(ctx, producers)
 }
 
-func readOpenSearchFieldMappings(ctx context.Context, do requester, src target, fields []string, identity map[string]string) (backend.EvidenceStatus, string) {
+func readOpenSearchFieldMappings(ctx context.Context, do requester, src target, fields []string, checks mappingChecks) (backend.EvidenceStatus, string) {
 	type leafMapping struct {
 		FullName string                  `json:"full_name"`
 		Mapping  map[string]fieldMapping `json:"mapping"`
@@ -36,7 +36,7 @@ func readOpenSearchFieldMappings(ctx context.Context, do requester, src target, 
 				return backend.EvidenceIncomplete, "producer field mappings did not cover every field and index"
 			}
 			for _, definition := range leaf.Mapping {
-				if detail := validateMapping(definition, field, identity[field]); detail != "" {
+				if detail := checks.validateMapping(definition, field); detail != "" {
 					return backend.EvidenceIncomplete, detail
 				}
 			}

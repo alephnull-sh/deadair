@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,7 +34,8 @@ func TestQuickStartExamples(t *testing.T) {
 }
 
 func TestScaleExample(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "examples", "scale", "scan.json"))
+	const path = "../../docs/examples/scale/scan.json"
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +48,58 @@ func TestScaleExample(t *testing.T) {
 		t.Fatalf("scale example has %d rules, %d dead, %d groups, %d ungrouped",
 			r.Summary.EnabledRules, len(r.DeadDetections), len(rows), other)
 	}
-	if rows[0].Input != "logs-windows.sysmon_operational-use1" || rows[0].Dead != 200 {
+	const sysmon = "logs-windows.sysmon_operational-use1"
+	if rows[0].Input != sysmon || rows[0].Dead != 200 {
 		t.Errorf("expected 200 failures on Sysmon first, got %q with %d", rows[0].Input, rows[0].Dead)
 	}
+
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLUMNS", "36")
+	runPiped := func(args ...string) string {
+		t.Helper()
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		var stderr bytes.Buffer
+		exit := make(chan int, 1)
+		go func() {
+			exit <- Run(args, writer, &stderr)
+			writer.Close()
+		}()
+		text, err := io.ReadAll(reader)
+		if code := <-exit; code != report.ExitHealthy || err != nil {
+			t.Fatalf("%v exit = %d, read error = %v, stderr = %s", args, code, err, &stderr)
+		}
+		if bytes.Contains(text, []byte("\x1b[")) {
+			t.Fatalf("%v emitted ANSI styling to a pipe", args)
+		}
+		return string(text)
+	}
+
+	compact := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	overview := compact(runPiped("inspect", path))
+	checkTerminalDiffText(t, overview, "235 of 500 rules can't fire", "deadair inspect --source "+sysmon+" "+path,
+		"More details deadair inspect --all "+path)
+	previous := -1
+	for _, row := range rows {
+		pos := strings.Index(overview, fmt.Sprintf("%d %s ", row.Dead, row.Input))
+		if pos <= previous {
+			t.Fatalf("piped overview omitted %q or ranked it out of order:\n%s", row.Input, overview)
+		}
+		previous = pos
+	}
+
+	detail := runPiped("inspect", "--source", sysmon, path)
+	if count := strings.Count(detail, " — cannot fire\n"); count != 200 {
+		t.Errorf("piped source detail showed %d readers, want 200", count)
+	}
+
+	expanded := compact(runPiped("inspect", "--all", path))
+	checkTerminalDiffText(t, expanded, "Missing declared fields: user.target.name", "Ingest lag: p95 3m8s",
+		"Unassessed inputs", "Web upstream unavailable | Workforce | US East",
+		"query rule does not expose a supported index selector")
 }
 
 func TestReplaySavedExamples(t *testing.T) {

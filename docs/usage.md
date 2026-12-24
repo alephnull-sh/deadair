@@ -57,17 +57,17 @@ Red marks a failure, yellow flags a warning or missing evidence, and green marks
 recovery. Cyan points to the next step. A rule's configured severity appears as text.
 Set `NO_COLOR=1` to keep the layout without color.
 
-When a failing installed scan can trace at least two dead rules to individual inputs, the terminal
-can rank stale or empty sources and unmatched selectors by the number of rules that can't fire.
+When an installed scan fails and at least two dead rules each point to one input,
+deadair can rank sources and unmatched selectors by how many rules can't fire.
 Ties use the highest severity among those rules. A rule contributes to at most one group.
 `Other` counts failures that deadair can't attribute to a single input. A reader count includes every enabled
 rule that reads a source, even if the rule can still fire. A blocker count tracks gated checks,
 so one rule can contribute more than one blocker.
 [Walk through a 500-rule scan](investigate.md#start-with-the-input-that-affects-the-most-rules).
 
-A live ranked view shows up to seven inputs and can show fewer in a narrow terminal. Open the
-saved report with `inspect` in a terminal to see the remaining groups. Candidates, redacted reports,
-single failures and some gate policies use the regular investigation view.
+A live scan shows up to seven groups, fewer on narrow screens. Open the saved report with
+`inspect` to see every group. Candidates, redacted reports, single failures and some gate
+policies use the regular investigation view.
 
 `inspect` reads a saved JSON report offline. Choose one filter and substitute the source,
 feed or rule name from your report.
@@ -95,7 +95,9 @@ with the report path to list every reader. `-v` is short for `--verbose`. With n
 `inspect --verbose` opens the same records as `--all`. Use `scan --verbose` to expand the live
 terminal report for a single instance.
 
-Pipes and redirected output use plain text. Pipe a source view to get the full list of rules.
+Piping `inspect --source` lists every reader in plain text. Starting with v1.0.0,
+`scan` and `inspect` also keep the ranked overview in pipes, redirected output and
+CI logs (`CI=true` or `CI=1`). In v0.10.0, the ranked overview requires a terminal.
 
 Use `--instance NAME` to select one instance in a saved fleet report. Add `--links` to a detail
 view for available SIEM and runbook links. The HTML report also shows sources and feeds.
@@ -248,6 +250,46 @@ A shared table or index can stay current while one sender goes quiet. In an inst
 add a `producers` entry for a sender with a known delivery cadence. Use a stable ID, the
 sender's exact identity values, and the team that owns delivery. Set the freshness limit
 from the feed's usual cadence. The rule may filter for rare events.
+
+### Draft a feed policy
+
+With deadair v1.0.0 or later, use `suggest` with the same connection settings as
+`scan`. Pick one local table, index or data stream.
+
+```sh
+deadair suggest --backend sentinel --source CommonSecurityLog --policy-out feeds.draft.json
+deadair suggest --backend elastic --source logs-windows.sysmon_operational-default
+deadair suggest --backend opensearch --source windows --by event.dataset
+```
+
+Sentinel groups events by `DeviceName`. Elastic and OpenSearch use `host.name`.
+Use `--by` to pick another [identity field](#set-a-feed-target). The query returns
+identity values and the five-minute intervals when each was active. It reads the last
+24 hours of event time, ending at the last complete interval. A sender silent for
+that entire day won't appear. If there are more than 20 values, you'll see the first
+20 by name and a warning. `Last bin UTC` gives the start of the last active interval.
+
+A sender needs at least 12 active intervals spanning six hours or more. The suggested `max_stale`
+is three times the 95th percentile gap between active intervals. A steady five-minute
+feed gets a 15-minute limit. Sparse senders and limits over 24 hours stay out of the draft.
+
+Without `--policy-out` you get a preview. The draft contains real sender names. deadair
+creates a new file and refuses to overwrite an existing one. If no sender qualifies, a
+request to save a draft exits `2` and leaves no file.
+
+Check names and schedules with the feed owner. If you already have a policy, copy over
+just the entries you want. The draft keeps the five default checks and makes stale feeds
+advisory. After reviewing the Sentinel draft, try it in a scan.
+
+```sh
+deadair scan --backend sentinel --policy feeds.draft.json
+```
+
+Elastic and OpenSearch need an aggregatable keyword field. deadair skips a sender if
+any backing index would ignore its name or if a single document fills several time
+intervals. One document with several timestamps can't establish a delivery schedule.
+
+### Set a feed target
 
 Save this example as `feeds.json` and replace the device name and owner.
 `gate_classes` replaces the default list. This example keeps the five default checks
@@ -521,7 +563,7 @@ steps:
     with:
       persist-credentials: false
   - name: Check candidate coverage
-    uses: alephnull-sh/deadair@v0.10.0
+    uses: alephnull-sh/deadair@v1.0.0
     with:
       backend: elastic
       elasticsearch-url: ${{ secrets.DEADAIR_ES_URL }}
@@ -557,7 +599,7 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Check Sentinel candidate coverage
-        uses: alephnull-sh/deadair@v0.10.0
+        uses: alephnull-sh/deadair@v1.0.0
         env:
           AZURE_TOKEN_CREDENTIALS: AzureCLICredential
         with:

@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>deadair report · Microsoft Sentinel</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #ffffff;
+      --ink: #17191c;
+      --muted: #626a73;
+      --line: #d8dce1;
+      --line-dark: #aeb4bc;
+      --soft: #f4f5f6;
+      --danger: #b42318;
+      --warn: #8a5b00;
+      --good: #147a45;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--paper); color: var(--ink); }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 15px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    .report {
+      width: min(1080px, calc(100% - 48px));
+      margin: 0 auto;
+      padding: 32px 0 56px;
+    }
+    .hero {
+      padding: 0 0 30px;
+      border-bottom: 2px solid var(--ink);
+    }
+    .hero-top, .section-heading, .signal-top, .detail-summary {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .report-nav { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 20px; font-size: 13px; }
+    a { color: inherit; text-underline-offset: 3px; }
+    a:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+    .report-nav a { padding: 4px 0; }
+    .detail-summary > span:first-child { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+    .detail-summary > .badge { flex-shrink: 0; }
+    .section-heading > .count { white-space: nowrap; flex-shrink: 0; }
+    .evidence-body, .signal-title, .meta { overflow-wrap: anywhere; }
+    .brand {
+      margin: 0;
+      color: var(--ink);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: .055em;
+      text-transform: uppercase;
+    }
+    .gate {
+      display: inline-block;
+      padding-left: 9px;
+      border-left: 3px solid currentColor;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      line-height: 1;
+      text-transform: uppercase;
+    }
+    .gate-failed { color: var(--danger); }
+    .gate-passed { color: var(--good); }
+    .gate-incomplete { color: var(--warn); }
+    h1 {
+      max-width: 28ch;
+      margin: 30px 0 8px;
+      font-size: 2rem;
+      line-height: 1.12;
+      letter-spacing: -.02em;
+    }
+    .lede { max-width: 64ch; margin: 0; color: var(--muted); font-size: 16px; }
+    .meta {
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+    .policy-note {
+      margin: 12px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .policy-note strong {
+      color: var(--ink);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      margin-top: 28px;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+    .metric {
+      min-width: 0;
+      padding: 12px 14px 13px 0;
+      border-right: 1px solid var(--line);
+    }
+    .metric + .metric { padding-left: 14px; }
+    .metric:last-child { border-right: 0; }
+    .metric span {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .metric strong {
+      display: block;
+      margin-top: 2px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 1.35rem;
+      line-height: 1.1;
+      letter-spacing: -.02em;
+    }
+    .metric-alert strong { color: var(--danger); }
+    .metric-warn strong { color: var(--warn); }
+    details > summary { cursor: pointer; }
+    details > summary:focus-visible, .table-wrap:focus-visible {
+      outline: 2px solid var(--ink);
+      outline-offset: 3px;
+    }
+    section { margin-top: 34px; }
+    .section-heading {
+      align-items: end;
+      margin-bottom: 12px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid var(--ink);
+    }
+    h2 { margin: 0; font-size: 1.45rem; line-height: 1.2; letter-spacing: -.02em; }
+    h3 {
+      margin: 28px 0 8px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: .055em;
+      text-transform: uppercase;
+    }
+    .section-copy { max-width: 68ch; margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+    .count {
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+    .signal-list {
+      margin: 0;
+      padding: 0;
+      border-top: 1px solid var(--line);
+      list-style: none;
+    }
+    .signal {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 3px;
+      padding: 14px 0 15px;
+      border-bottom: 1px solid var(--line);
+    }
+    .signal-top { align-items: start; }
+    .signal-title { margin: 0; font-size: 15px; font-weight: 600; }
+    .signal p { margin: 0; color: var(--muted); }
+    .signal .signal-title { color: var(--ink); }
+    .signal .action { margin-top: 3px; color: var(--muted); font-size: 13px; }
+    .badge {
+      display: inline-block;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: .045em;
+      line-height: 1.4;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .status-ok, .status-assessed, .status-resolved, .status-succeeded { color: var(--good); }
+    .status-stale, .status-empty, .status-failed, .status-incompatible, .status-late { color: var(--danger); }
+    .status-incomplete, .status-unavailable, .status-unsupported, .status-ambiguous, .status-remote, .status-unknown, .status-disabled { color: var(--warn); }
+    .status-maintenance, .status-warming, .status-pending { color: var(--muted); }
+    .severity-critical, .severity-high { color: var(--danger); }
+    .severity-medium { color: var(--warn); }
+    .severity-low { color: var(--muted); }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+    .tag {
+      display: inline-block;
+      padding: 1px 5px;
+      border: 1px solid var(--line);
+      border-radius: 2px;
+      background: var(--soft);
+      color: #454b52;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      overflow-wrap: anywhere;
+    }
+    .advisory-note {
+      margin: 0;
+      padding: 8px 0 8px 12px;
+      border-left: 2px solid var(--warn);
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border-top: 1px solid var(--line-dark);
+      border-bottom: 1px solid var(--line-dark);
+      -webkit-overflow-scrolling: touch;
+    }
+    table { width: 100%; min-width: 720px; border-collapse: collapse; }
+    .source-table .source-name { width: 24%; min-width: 180px; }
+    .source-table .source-age { min-width: 88px; white-space: nowrap; }
+    .source-table-compact { min-width: 640px; }
+    .source-table-compact .source-name { width: 38%; min-width: 240px; }
+    th, td {
+      padding: 9px 11px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--paper);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .045em;
+      text-transform: uppercase;
+    }
+    tbody tr:last-child td { border-bottom: 0; }
+    td { overflow-wrap: anywhere; }
+    td code, .technical {
+      color: #454b52;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      overflow-wrap: anywhere;
+    }
+    .empty-note {
+      margin: 0;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      color: var(--muted);
+    }
+    .evidence-panel {
+      border-top: 1px solid var(--line-dark);
+      border-bottom: 1px solid var(--line-dark);
+    }
+    .evidence-panel > summary {
+      list-style: none;
+      padding: 12px 0;
+      font-weight: 600;
+    }
+    .evidence-panel > summary::-webkit-details-marker { display: none; }
+    .evidence-panel > summary::after {
+      content: "+";
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .evidence-panel[open] > summary::after { content: "−"; }
+    .evidence-body { padding: 0 0 20px; border-top: 1px solid var(--line); }
+    .evidence-body h3 { margin-top: 24px; }
+    .feed-evidence { padding-top: 12px; }
+    .feed-evidence p { margin: 0 0 6px; }
+    .row-detail summary {
+      width: fit-content;
+      color: var(--ink);
+      font-size: 12px;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .row-detail p { margin: 5px 0 0; color: var(--muted); }
+    footer {
+      margin-top: 36px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+    }
+    @media (max-width: 680px) {
+      .report { width: min(100% - 28px, 1080px); padding: 22px 0 40px; }
+      .hero-top, .section-heading, .signal-top { align-items: flex-start; }
+      .hero-top { flex-wrap: wrap; gap: 12px; }
+      .detail-summary { gap: 12px; }
+      h1 { margin-top: 24px; font-size: 2rem; }
+      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .metric, .metric + .metric {
+        padding: 10px 8px 10px 0;
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .metric:nth-child(even) {
+        padding-left: 12px;
+        border-left: 1px solid var(--line);
+      }
+      .metric:last-child,
+      .metric:nth-last-child(2):nth-child(odd) { border-bottom: 0; }
+      section { margin-top: 34px; }
+      .signal-top { gap: 12px; }
+    }
+    @media print {
+      .report { width: 100%; padding: 0; }
+      details:not([open]) > *:not(summary) { display: block !important; }
+      .table-wrap { overflow: visible; }
+      table { min-width: 0; font-size: 10px; }
+    }
+  </style>
+</head>
+<body>
+
+
+
+
+
+
+
+<main class="report">
+  <header class="hero">
+    <div class="hero-top">
+      <p class="brand">deadair / Microsoft Sentinel</p>
+      <span class="gate gate-failed">Gate failed</span>
+    </div>
+    <h1>3 detections have reduced visibility</h1>
+    <p class="lede">1 finding is configured to fail this scan.</p>
+    <p class="meta"><time datetime="2026-12-24T11:12:47Z">24 Dec 2026, 11:12 UTC</time></p>
+    <p class="policy-note"><strong>Policy</strong> · 1 gated · 0 accepted · 0 expired</p>
+
+    <div class="metrics">
+      <div class="metric"><span>Enabled detections</span><strong>6</strong></div>
+      <div class="metric"><span>Sources listed</span><strong>1</strong></div>
+
+      <div class="metric metric-warn"><span>Reduced visibility</span><strong>3</strong></div>
+
+
+
+
+    </div>
+    <p class="policy-note">Source filters limit this list. Rule checks can use inputs outside it.</p>
+    <nav class="report-nav" aria-label="Report sections">
+      <a href="#attention-heading">Findings</a>
+      <a href="#producers-heading">Feeds</a>
+      <a href="#sources-heading">Sources</a>
+      <a href="#evidence-heading">Evidence</a>
+    </nav>
+  </header>
+
+
+  <section aria-labelledby="attention-heading">
+    <div class="section-heading">
+      <div>
+        <h2 id="attention-heading">Needs attention</h2>
+        <p class="section-copy">Confirmed findings and checks that need review.</p>
+      </div>
+    </div>
+
+
+
+
+    <h3>Detections with reduced visibility</h3>
+    <ul class="signal-list">
+
+      <li class="signal">
+        <div class="signal-top">
+          <p class="signal-title">Blocked connections by destination</p>
+          <span class="badge severity-low">low</span>
+        </div>
+        <p>events may arrive too late for the rule</p>
+
+        <p class="action">Ingest delay may leave a blind window in CommonSecurityLog.</p>
+
+      </li>
+
+      <li class="signal">
+        <div class="signal-top">
+          <p class="signal-title">Outbound denies by source IP in Dublin</p>
+          <span class="badge severity-low">low</span>
+        </div>
+        <p>events may arrive too late for the rule</p>
+
+        <p class="action">Ingest delay may leave a blind window in CommonSecurityLog.</p>
+
+      </li>
+
+      <li class="signal">
+        <div class="signal-top">
+          <p class="signal-title">Outbound denies by source IP in London</p>
+          <span class="badge severity-low">low</span>
+        </div>
+        <p>events may arrive too late for the rule</p>
+
+        <p class="action">Ingest delay may leave a blind window in CommonSecurityLog.</p>
+
+      </li>
+
+    </ul>
+
+
+
+
+
+
+
+
+
+    <h3>Filtered activity and summary pipelines</h3>
+    <p class="advisory-note">Filtered rule activity is context. Summary-pipeline findings use the configured gate policy.</p>
+    <ul class="signal-list">
+
+      <li class="signal">
+        <div class="signal-top">
+          <p class="signal-title">Outbound denies by source IP in London · CommonSecurityLog</p>
+          <span class="badge status-stale">Filtered data stale</span>
+        </div>
+        <p>No matching event for 1h0m25s. Filter fields: DeviceAction, DeviceName.</p>
+        <p class="action">Review this rule&#39;s filter and the matching connector.</p>
+      </li>
+
+
+    </ul>
+
+  </section>
+
+
+
+  <section aria-labelledby="producers-heading">
+    <div class="section-heading"><h2 id="producers-heading">Expected feeds</h2><span class="count">2 configured</span></div>
+
+    <details class="evidence-panel" open>
+      <summary class="detail-summary"><span>london-edge · CommonSecurityLog</span><span><span class="badge status-stale">Freshness · stale</span></span></summary>
+      <div class="evidence-body">
+        <div class="feed-evidence">
+          <p><strong>Last event</strong> · 1h0m25s before scan · 15m limit · <time datetime="2026-12-24T10:12:22Z">24 Dec 2026, 10:12 UTC</time></p>
+
+          <p><strong>Last arrival</strong> · 1m48s before scan · current · comparison only · <time datetime="2026-12-24T11:10:58Z">24 Dec 2026, 11:10 UTC</time></p>
+          <p><strong>Whole source</strong> · Last event · 4m25s before scan · current · <time datetime="2026-12-24T11:08:22Z">24 Dec 2026, 11:08 UTC</time></p>
+          <p>Arrivals are recent. No recent event timestamp matched this feed.</p>
+          <p><strong>Next check</strong> · Check the collector queue, replays and device clock.</p>
+        </div>
+
+        <p>Gated · <code>finding-dca917e855cf9d820804</code></p>
+        <p>Owner: Network operations</p>
+
+        <h3>Detections that filter on this feed</h3>
+        <ul><li><span class="badge severity-low">low</span> Outbound denies by source IP in London</li></ul>
+
+        <details><summary>2 other detections read this source</summary><p>These rules may use different feeds.</p><ul><li>Blocked connections by destination</li><li>Outbound denies by source IP in Dublin</li></ul></details>
+
+      </div>
+    </details>
+
+    <details class="evidence-panel" open>
+      <summary class="detail-summary"><span>dublin-edge · CommonSecurityLog</span><span><span class="badge status-unknown">Field below threshold</span> <span class="badge status-ok">Freshness · ok</span></span></summary>
+      <div class="evidence-body">
+        <div class="feed-evidence">
+          <p><strong>Last event</strong> · 4m25s before scan · 15m limit · <time datetime="2026-12-24T11:08:22Z">24 Dec 2026, 11:08 UTC</time></p>
+          <p><strong>Field coverage (advisory)</strong> · SourceIP had a value in 0 of 20 events in 15m. Below the 80% minimum.</p>
+          <p><strong>Last arrival</strong> · 1m48s before scan · current · comparison only · <time datetime="2026-12-24T11:10:58Z">24 Dec 2026, 11:10 UTC</time></p>
+          <p><strong>Whole source</strong> · Last event · 4m25s before scan · current · <time datetime="2026-12-24T11:08:22Z">24 Dec 2026, 11:08 UTC</time></p>
+
+          <p><strong>Next check</strong> · Compare the raw event with the ingestion transform.</p>
+        </div>
+
+
+        <p>Owner: Network operations</p>
+
+        <h3>Detections that filter on this feed</h3>
+        <ul><li><span class="badge severity-low">low</span> Outbound denies by source IP in Dublin</li></ul>
+
+        <details><summary>2 other detections read this source</summary><p>These rules may use different feeds.</p><ul><li>Blocked connections by destination</li><li>Outbound denies by source IP in London</li></ul></details>
+
+      </div>
+    </details>
+
+  </section>
+
+
+  <section aria-labelledby="sources-heading">
+    <div class="section-heading">
+      <div>
+        <h2 id="sources-heading">Sources</h2>
+        <p class="section-copy">Open a source for its evidence, consuming detections, and first check.</p>
+      </div>
+      <span class="count">1 total</span>
+    </div>
+
+    <details class="evidence-panel">
+      <summary class="detail-summary"><span>CommonSecurityLog</span><span class="badge status-incomplete">Delayed</span></summary>
+      <div class="evidence-body">
+        <p><strong>event time:</strong> ok · 24 Dec 2026, 11:08 UTC</p>
+
+
+
+
+        <p>Ingest lag: p95 59m27s, max 59m33s (40 paired events).</p>
+        <h3>3 enabled detections read this source</h3><ul>
+          <li><span class="badge severity-low">low</span> Blocked connections by destination — Reduced visibility</li><li><span class="badge severity-low">low</span> Outbound denies by source IP in Dublin — Reduced visibility</li><li><span class="badge severity-low">low</span> Outbound denies by source IP in London — Reduced visibility</li>
+        </ul>
+        <p class="action">First check: Check collector queues and event timestamps against the rule&#39;s lookback window.</p>
+
+
+      </div>
+    </details>
+
+
+    <details class="evidence-panel"><summary class="detail-summary">Source inventory and historical checks</summary>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Sources">
+      <table class="source-table source-table-compact">
+        <thead><tr><th class="source-name">Source</th><th>Status</th><th class="source-age">Age</th><th>Detections</th><th>Schema</th><th>Ingest lag</th></tr></thead>
+        <tbody>
+
+          <tr>
+            <td class="source-name"><strong>CommonSecurityLog</strong></td>
+            <td><span class="badge status-ok">ok</span></td>
+            <td class="source-age">4m25s</td>
+            <td>3</td>
+
+
+            <td>—</td>
+            <td>p95 59m27s · max 59m33s</td>
+          </tr>
+
+        </tbody>
+      </table>
+    </div>
+    </details>
+
+
+
+  </section>
+
+  <section aria-labelledby="evidence-heading">
+    <div class="section-heading">
+      <div>
+        <h2 id="evidence-heading">Evidence</h2>
+        <p class="section-copy">Open this when you need to audit how deadair reached the result.</p>
+      </div>
+    </div>
+
+    <details class="evidence-panel">
+      <summary class="detail-summary"><span>Evidence details</span></summary>
+      <div class="evidence-body">
+
+        <h3>Scan coverage</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Scan coverage">
+          <table>
+            <thead><tr><th>Check</th><th>Status</th><th>What happened</th></tr></thead>
+            <tbody><tr><td><strong>Source resolution</strong></td><td><span class="badge status-incomplete">incomplete</span></td><td>one or more rule inputs could not be assessed locally</td></tr><tr><td><strong>Source freshness</strong></td><td><span class="badge status-assessed">assessed</span></td><td>bounded freshness evidence collected for 2 consumed sources</td></tr><tr><td><strong>Filtered source activity</strong></td><td><span class="badge status-assessed">assessed</span></td><td>bounded predicate-qualified freshness collected for 4 rule/source checks</td></tr><tr><td><strong>Required fields</strong></td><td><span class="badge status-disabled">disabled</span></td><td>enabled rules did not declare required fields</td></tr><tr><td><strong>Ingest lag</strong></td><td><span class="badge status-assessed">assessed</span></td><td>paired recent-event samples requested for 2 relevant sources</td></tr><tr><td><strong>Schema drift</strong></td><td><span class="badge status-disabled">disabled</span></td><td>enable with --schema and --state-file</td></tr><tr><td><strong>Candidate rule</strong></td><td><span class="badge status-disabled">disabled</span></td><td>no candidate rule file was supplied</td></tr></tbody>
+          </table>
+        </div>
+
+
+
+        <h3>Input resolution</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Input resolution">
+          <table>
+            <thead><tr><th>Rule</th><th>Input</th><th>Kind</th><th>Status</th><th>Resolved sources</th><th>Technical evidence</th></tr></thead>
+            <tbody>
+
+              <tr>
+                <td class="technical">221a39f0-846e-5771-a5ac-65b2fcd241af</td>
+                <td>CommonSecurityLog</td>
+                <td>KQL query</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>CommonSecurityLog</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">221a39f0-846e-5771-a5ac-65b2fcd241af</td>
+                <td>CommonSecurityLog</td>
+                <td>Log Analytics table</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>CommonSecurityLog</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables_diagnostic</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">32eb064b-1665-44a2-8511-e1691ae460c6</td>
+                <td>DeadAirSmoke_CL</td>
+                <td>KQL query</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>DeadAirSmoke_CL</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">32eb064b-1665-44a2-8511-e1691ae460c6</td>
+                <td>DeadAirSmoke_CL</td>
+                <td>Log Analytics table</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>DeadAirSmoke_CL</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables_diagnostic</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">platform-fusion</td>
+                <td></td>
+                <td>KQL query</td>
+                <td><span class="badge status-unsupported">unsupported</span></td>
+                <td></td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql_dependency_analysis</code><br>Sentinel Fusion alert rules are not assessed</p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">cbf9508f-bb4b-566a-aa04-da0419c69012</td>
+                <td>CommonSecurityLog</td>
+                <td>KQL query</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>CommonSecurityLog</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">cbf9508f-bb4b-566a-aa04-da0419c69012</td>
+                <td>CommonSecurityLog</td>
+                <td>Log Analytics table</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>CommonSecurityLog</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables_diagnostic</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">d4b63044-7d7b-52a6-be98-abb113cb2a82</td>
+                <td>CommonSecurityLog</td>
+                <td>KQL query</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>CommonSecurityLog</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">d4b63044-7d7b-52a6-be98-abb113cb2a82</td>
+                <td>CommonSecurityLog</td>
+                <td>Log Analytics table</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>CommonSecurityLog</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables_diagnostic</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">db353ab6-a579-4ea7-b11b-0fb335f5a8aa</td>
+                <td>DeadAirSmoke_CL</td>
+                <td>KQL query</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>DeadAirSmoke_CL</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables</code></p></details></td>
+              </tr>
+
+              <tr>
+                <td class="technical">db353ab6-a579-4ea7-b11b-0fb335f5a8aa</td>
+                <td>DeadAirSmoke_CL</td>
+                <td>Log Analytics table</td>
+                <td><span class="badge status-resolved">resolved</span></td>
+                <td>DeadAirSmoke_CL</td>
+                <td><details class="row-detail"><summary>Show</summary><p><code>kql&#43;operational_insights_tables_diagnostic</code></p></details></td>
+              </tr>
+
+            </tbody>
+          </table>
+        </div>
+
+
+
+
+
+        <h3>Rule provenance</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Rule provenance">
+          <table>
+            <thead><tr><th>Rule</th><th>Origin</th><th>Kind</th><th>Status</th><th>Detail</th><th>Technical method</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Advanced Multistage Attack Detection</td>
+                <td>Advanced Multistage Attack Detection</td>
+                <td>Sentinel rule template</td>
+                <td><span class="badge status-incomplete">incomplete</span></td>
+                <td>template version metadata is incomplete</td>
+                <td><code>arm-alert-rule-template</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+
+
+
+
+        <h3>Filtered source activity</h3>
+        <p class="section-copy">Bounded checks of parser-proved literal filters. Predicate values and query text are never included.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Filtered source activity">
+          <table>
+            <thead><tr><th>Rule</th><th>Source</th><th>Fields</th><th>Evidence</th><th>Freshness</th><th>Age</th><th>Technical detail</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Outbound denies by source IP in London</td>
+                <td>CommonSecurityLog</td>
+                <td>DeviceAction, DeviceName</td>
+                <td><span class="badge status-assessed">assessed</span></td>
+                <td><span class="badge status-stale">Filtered data stale</span></td>
+                <td>1h0m25s</td>
+                <td><code>bounded-predicate-max-event-time</code></td>
+              </tr>
+
+              <tr>
+                <td>Smoke stale device Scheduled</td>
+                <td>DeadAirSmoke_CL</td>
+                <td>DeviceName</td>
+                <td><span class="badge status-assessed">assessed</span></td>
+                <td><span class="badge status-ok">Active</span></td>
+                <td>27m23s</td>
+                <td><code>bounded-predicate-max-event-time</code></td>
+              </tr>
+
+              <tr>
+                <td>Outbound denies by source IP in Dublin</td>
+                <td>CommonSecurityLog</td>
+                <td>DeviceAction, DeviceName</td>
+                <td><span class="badge status-assessed">assessed</span></td>
+                <td><span class="badge status-ok">Active</span></td>
+                <td>4m25s</td>
+                <td><code>bounded-predicate-max-event-time</code></td>
+              </tr>
+
+              <tr>
+                <td>Blocked connections by destination</td>
+                <td>CommonSecurityLog</td>
+                <td>DeviceAction</td>
+                <td><span class="badge status-assessed">assessed</span></td>
+                <td><span class="badge status-ok">Active</span></td>
+                <td>4m25s</td>
+                <td><code>bounded-predicate-max-event-time</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+
+
+
+
+
+        <h3>About this scan</h3>
+        <p class="section-copy">Microsoft Sentinel (sentinel) · deadair.report.v1 · producer deadair v0.9.0-sentinel.dev</p>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Backend capabilities">
+          <table>
+            <thead><tr><th>Capability</th><th>Status</th></tr></thead>
+            <tbody><tr><td>Rule inventory</td><td><span class="badge status-supported">Supported</span></td></tr><tr><td>Source resolution</td><td><span class="badge status-partial">Partial</span></td></tr><tr><td>Source freshness</td><td><span class="badge status-partial">Partial</span></td></tr><tr><td>Field schema</td><td><span class="badge status-partial">Partial</span></td></tr><tr><td>Ingest lag</td><td><span class="badge status-partial">Partial</span></td></tr><tr><td>Candidate rule</td><td><span class="badge status-supported">Supported</span></td></tr><tr><td>Remote inputs</td><td><span class="badge status-partial">Partial</span></td></tr><tr><td>Dependency resolution</td><td><span class="badge status-partial">Partial</span></td></tr><tr><td>Cross-workspace inputs</td><td><span class="badge status-partial">Partial</span></td></tr><tr><td>Source lineage</td><td><span class="badge status-partial">Partial</span></td></tr><tr><td>Rule provenance</td><td><span class="badge status-partial">Partial</span></td></tr></tbody>
+          </table>
+        </div>
+
+      </div>
+    </details>
+  </section>
+
+  <footer>deadair / read-only assessment</footer>
+</main>
+</body>
+</html>

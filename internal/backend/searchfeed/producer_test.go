@@ -462,9 +462,10 @@ func (f *feedFixture) search(req *http.Request) (*http.Response, error) {
 		f.t.Fatalf("search did not limit results: %s", req.URL.RawQuery)
 	}
 	var body struct {
-		Size           *int  `json:"size"`
-		Source         *bool `json:"_source"`
-		TrackTotalHits bool  `json:"track_total_hits"`
+		Size           *int            `json:"size"`
+		Source         *bool           `json:"_source"`
+		TrackTotalHits bool            `json:"track_total_hits"`
+		PostFilter     json.RawMessage `json:"post_filter"`
 		Timeout        string
 		Query          struct {
 			Bool struct {
@@ -481,6 +482,13 @@ func (f *feedFixture) search(req *http.Request) (*http.Response, error) {
 	}
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		f.t.Fatal(err)
+	}
+	wantPostFilter := ""
+	if f.openSearch {
+		wantPostFilter = `{"match_all":{}}`
+	}
+	if !body.TrackTotalHits || string(body.PostFilter) != wantPostFilter {
+		f.t.Fatalf("unexpected hit counting options for OpenSearch=%t: %+v", f.openSearch, body)
 	}
 	filter := body.Query.Bool.Filter
 	if body.Size == nil || *body.Size != 0 || body.Source == nil || *body.Source || body.Timeout == "" || len(filter) != 3 || len(body.Aggs) != 1 {

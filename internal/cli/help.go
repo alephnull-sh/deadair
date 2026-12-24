@@ -225,3 +225,21 @@ Connection and scan:
 Run `+"`deadair scan -h`"+` for the full connection and state option list.
 Guide: `+usageGuideURL+`#run-the-exporter`)
 }
+
+func suggestUsage(w io.Writer) {
+	fmt.Fprintln(w, `Usage: deadair suggest --source NAME [--by FIELD] [--policy-out FILE]
+
+Find senders in one local table, index or data stream. The backend groups
+the last 24 hours of events into five-minute intervals. No raw logs are fetched.
+
+  deadair suggest --backend sentinel --source CommonSecurityLog
+  deadair suggest --source logs-endpoint.events.process-default --by host.name
+  deadair suggest --backend opensearch --source windows --policy-out feeds.draft.json
+
+  --by FIELD         DeviceName on Sentinel, host.name on Elastic and OpenSearch
+  --policy-out FILE  create a new draft with advisory feed checks
+
+Use the connection settings from deadair scan -h. Elastic only needs the
+Elasticsearch connection. Review the first 20 identities by name and check
+their schedules before running a scan with --policy.`)
+}

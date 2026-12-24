@@ -34,10 +34,10 @@ func printTerminalOverview(w io.Writer, r *report.Report, savedPath, instance st
 // A saved investigation can expand the ranked list. A live scan keeps it
 // short and returns whether it already printed a command for the saved file.
 func renderOverview(w io.Writer, r *report.Report, savedPath, instance string, live bool) bool {
-	v := newTerminalView(w)
-	if rows, other := rankedInputs(r); len(rows) > 0 {
-		return printInputOverview(v, r, rows, other, savedPath, instance, live)
+	if shown, hinted := renderRankedOverview(w, r, savedPath, instance, live); shown {
+		return hinted
 	}
+	v := newTerminalView(w)
 	// The single-incident live scan already prints a saved-report hint.
 	if live {
 		savedPath = ""
@@ -162,6 +162,22 @@ func renderOverview(w io.Writer, r *report.Report, savedPath, instance string, l
 		v.item(issue.label, issue.detail, issue.tone)
 	}
 	return cmd != ""
+}
+
+func renderRankedOverview(w io.Writer, r *report.Report, savedPath, instance string, live bool) (shown, hinted bool) {
+	rows, other := rankedInputs(r)
+	if len(rows) == 0 {
+		return false, false
+	}
+	v := newSummaryView(w)
+	hinted = printInputOverview(v, r, rows, other, savedPath, instance, live)
+	if v.plain && !live && (len(r.ImpairedDetections) > 0 || len(r.VisibleUnmappedRules()) > 0 || len(r.RemoteRules) > 0) {
+		if command := inspectCommand(savedPath, instance, "--all", ""); command != "" {
+			v.item("More details", command, toneAction)
+			hinted = true
+		}
+	}
+	return true, hinted
 }
 
 func scanBadge(exit int) (string, string) {

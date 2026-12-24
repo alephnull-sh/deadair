@@ -2,6 +2,7 @@ package securefile
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -79,5 +80,30 @@ func TestWritePublishesOnlyCompleteContents(t *testing.T) {
 				t.Fatalf("reader observed partial contents: %d bytes", len(data))
 			}
 		}
+	}
+}
+
+func TestCreateRefusesToReplace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "draft.json")
+	if err := Create(path, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Create(path, []byte("second")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected existing-file error, got %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "first" {
+		t.Fatalf("draft changed: %s, %v", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected files after publication: %v, %v", entries, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Errorf("mode = %o, want 0600", info.Mode().Perm())
 	}
 }

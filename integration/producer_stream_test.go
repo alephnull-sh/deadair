@@ -22,7 +22,7 @@ func TestElasticProducerStream(t *testing.T) {
 	cleanup(t)
 	t.Cleanup(func() { cleanup(t) })
 	t.Setenv("DEADAIR_API_KEY", provision(t))
-	testProducerStream(t, esURL, asAdmin, "--backend", "elastic", "--es-url", esURL, "--kibana-url", kbURL)
+	testProducerStream(t, esURL, asAdmin, []string{"--kibana-url", kbURL}, "--backend", "elastic", "--es-url", esURL)
 }
 
 func TestOpenSearchProducerStream(t *testing.T) {
@@ -39,10 +39,10 @@ func TestOpenSearchProducerStream(t *testing.T) {
 	t.Setenv("DEADAIR_API_KEY", "")
 	t.Setenv("DEADAIR_OPENSEARCH_API_KEY", "")
 	t.Setenv("DEADAIR_OPENSEARCH_PASSWORD", openSearchReadPass)
-	testProducerStream(t, openSearchURL, asOpenSearchAdmin, "--backend", "opensearch", "--opensearch-url", openSearchURL, "--opensearch-username", openSearchReadUser)
+	testProducerStream(t, openSearchURL, asOpenSearchAdmin, nil, "--backend", "opensearch", "--opensearch-url", openSearchURL, "--opensearch-username", openSearchReadUser)
 }
 
-func testProducerStream(t *testing.T, baseURL string, asFixtureAdmin func(*http.Request), connectionFlags ...string) {
+func testProducerStream(t *testing.T, baseURL string, asFixtureAdmin func(*http.Request), scanFlags []string, connectionFlags ...string) {
 	t.Helper()
 	const (
 		host    = "Collector East"
@@ -87,7 +87,7 @@ func testProducerStream(t *testing.T, baseURL string, asFixtureAdmin func(*http.
 		fixtureRequest(http.MethodPost, writeURL+"/_doc?refresh=true", body, http.StatusCreated)
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	latest := now.Add(-2 * time.Minute)
+	latest := now.Add(-6 * time.Minute).Truncate(backend.FeedBucket)
 	putEvent(latest, host, dataset, true)
 	rollover := fixtureRequest(http.MethodPost, writeURL+"/_rollover", "{}", http.StatusOK)
 	var rolled struct {
@@ -99,8 +99,8 @@ func testProducerStream(t *testing.T, baseURL string, asFixtureAdmin func(*http.
 		rolled.OldIndex == "" || rolled.NewIndex == "" || rolled.OldIndex == rolled.NewIndex {
 		t.Fatalf("data stream rollover did not create a backing index: %s (%v)", rollover, err)
 	}
-	putEvent(now.Add(-3*time.Minute), host, dataset, false)
-	putEvent(now.Add(-time.Minute), "Other Collector", dataset, true)
+	putEvent(latest.Add(-2*time.Minute), host, dataset, false)
+	putEvent(latest.Add(-time.Minute), "Other Collector", dataset, true)
 	putEvent(now.Add(-time.Minute), host, "other.events", true)
 
 	policy := report.Policy{
@@ -121,7 +121,7 @@ func testProducerStream(t *testing.T, baseURL string, asFixtureAdmin func(*http.
 	}
 	t.Setenv("DEADAIR_REDACT_KEY_FILE", "")
 	args := append([]string{"scan", "--json", "--policy", path, "--include", producerStream, "--max-stale", "1h"}, connectionFlags...)
-	result := scanProducerPolicy(t, args, report.ExitHealthy)
+	result := scanProducerPolicy(t, append(args, scanFlags...), report.ExitHealthy)
 	if len(result.Sources) != 1 || result.Sources[0].Name != producerStream || result.Sources[0].Docs != 4 || result.Sources[0].Status != "ok" {
 		t.Fatalf("expected fresh stream %s with four documents: %+v", producerStream, result.Sources)
 	}
@@ -135,4 +135,14 @@ func testProducerStream(t *testing.T, baseURL string, asFixtureAdmin func(*http.
 		t.Fatalf("collector observation = %+v, want assessed and fresh at %s", obs, latest)
 	}
 	assertProducerPresence(t, producer, field, "below_threshold", 2, 1)
+
+	// The newest matching event is on the original backing. Without
+	// its bin, the cadence falls five minutes short of the six-hour span.
+	for i := 1; i <= 12; i++ {
+		putEvent(latest.Add(-time.Duration(i)*30*time.Minute), host, dataset, true)
+	}
+	obs = scanSuggestedFeed(t, producerStream, "event.dataset", dataset, connectionFlags, scanFlags)
+	if obs.FreshnessStatus != "ok" || !obs.LastEvent.Equal(latest) {
+		t.Fatalf("suggested dataset observation = %+v, want fresh with last event at %s", obs, latest)
+	}
 }

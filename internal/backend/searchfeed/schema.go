@@ -3,6 +3,7 @@ package searchfeed
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -81,14 +82,23 @@ type fieldMapping struct {
 	Normalizer  *string                 `json:"normalizer"`
 	IgnoreAbove *int                    `json:"ignore_above"`
 	NullValue   any                     `json:"null_value"`
+	Script      *json.RawMessage        `json:"script"`
 	Properties  map[string]fieldMapping `json:"properties"`
 	Fields      map[string]fieldMapping `json:"fields"`
 	Runtime     map[string]fieldMapping `json:"runtime"`
 }
 
-type mappingReader func(context.Context, requester, target, []string, map[string]string) (backend.EvidenceStatus, string)
+type mappingChecks struct {
+	identity map[string]string
+	sample   *sampleMapping
+}
 
-func schema(ctx context.Context, do requester, src target, fields []string, identity map[string]string, readMappings mappingReader) (backend.EvidenceStatus, string) {
+type sampleMapping struct {
+	// Every sampled identity must fit the tightest explicit limit across the source.
+	ignoreAbove *int
+}
+
+func (c client) schema(ctx context.Context, src target, fields []string, checks mappingChecks) (backend.EvidenceStatus, string) {
 	var caps struct {
 		Indices  []string                              `json:"indices"`
 		Fields   map[string]map[string]fieldCapability `json:"fields"`
@@ -99,7 +109,7 @@ func schema(ctx context.Context, do requester, src target, fields []string, iden
 	path := "/" + src.name + "/_field_caps?" + targetOptions + "&" + params(map[string]string{
 		"fields": strings.Join(fields, ","), "include_unmapped": "true",
 	})
-	if err := request(ctx, do, http.MethodGet, path, nil, &caps); err != nil {
+	if err := request(ctx, c.do, http.MethodGet, path, nil, &caps); err != nil {
 		return backend.EvidenceUnavailable, "producer field capabilities could not be read"
 	}
 	if len(caps.Failures) != 0 || caps.TimedOut || (caps.Shards != nil && !caps.Shards.complete()) ||
@@ -114,6 +124,7 @@ func schema(ctx context.Context, do requester, src target, fields []string, iden
 				return backend.EvidenceIncomplete, "producer field is nested below the event document"
 			}
 		}
+		_, isIdentity := checks.identity[field]
 		types := caps.Fields[field]
 		var covered []string
 		for typ, cap := range types {
@@ -126,8 +137,10 @@ func schema(ctx context.Context, do requester, src target, fields []string, iden
 			switch {
 			case field == clockField && ((typ != "date" && typ != "date_nanos") || !cap.Aggregatable || len(cap.NonAggregatable) != 0):
 				return backend.EvidenceIncomplete, "producer timestamp is not a searchable, aggregatable date across the source"
-			case identity[field] != "" && !isKeyword(typ):
+			case isIdentity && !isKeyword(typ):
 				return backend.EvidenceIncomplete, "producer identity is not a keyword across the source"
+			case isIdentity && checks.sample != nil && (!cap.Aggregatable || len(cap.NonAggregatable) != 0):
+				return backend.EvidenceIncomplete, "feed identity is not aggregatable across the source"
 			}
 			if len(types) == 1 && cap.Indices == nil {
 				covered = caps.Indices
@@ -140,16 +153,19 @@ func schema(ctx context.Context, do requester, src target, fields []string, iden
 		}
 	}
 
-	return readMappings(ctx, do, src, fields, identity)
+	if c.openSearch {
+		return readOpenSearchFieldMappings(ctx, c.do, src, fields, checks)
+	}
+	return readIndexMappings(ctx, c.do, src, fields, checks)
 }
 
-func readIndexMappings(ctx context.Context, do requester, src target, fields []string, identity map[string]string) (backend.EvidenceStatus, string) {
+func readIndexMappings(ctx context.Context, do requester, src target, fields []string, checks mappingChecks) (backend.EvidenceStatus, string) {
 	// Elasticsearch field caps groups runtime and physical fields by type
 	// and does not expose keyword normalizers.
 	var mappings map[string]struct {
 		Mapping fieldMapping `json:"mappings"`
 	}
-	path := "/" + src.name + "/_mapping?" + targetOptions + "&" + params(map[string]string{"filter_path": mappingFilter(fields, identity)})
+	path := "/" + src.name + "/_mapping?" + targetOptions + "&" + params(map[string]string{"filter_path": mappingFilter(fields, checks)})
 	if err := request(ctx, do, http.MethodGet, path, nil, &mappings); err != nil {
 		return backend.EvidenceUnavailable, "producer field mappings could not be read"
 	}
@@ -162,7 +178,7 @@ func readIndexMappings(ctx context.Context, do requester, src target, fields []s
 			if hasRuntimeField(mapping, field) {
 				return backend.EvidenceIncomplete, "producer field is computed at query time"
 			}
-			if detail := validateMapping(physicalField(mapping, field), field, identity[field]); detail != "" {
+			if detail := checks.validateMapping(physicalField(mapping, field), field); detail != "" {
 				return backend.EvidenceIncomplete, detail
 			}
 		}
@@ -170,22 +186,33 @@ func readIndexMappings(ctx context.Context, do requester, src target, fields []s
 	return backend.EvidenceAssessed, ""
 }
 
-func validateMapping(definition fieldMapping, field, literal string) string {
+func (checks mappingChecks) validateMapping(definition fieldMapping, field string) string {
+	literal, isIdentity := checks.identity[field]
 	nullValue, _ := definition.NullValue.(string)
 	switch {
 	case definition.Type == "" || definition.Type == "alias" || definition.Type == "nested" || definition.Type == "object":
 		return "producer field is not a physically mapped field on the event document"
 	case definition.Type == "derived":
 		return "producer field is computed at query time"
-	case literal != "" && (!isKeyword(definition.Type) || definition.Normalizer != nil ||
-		nullValue == literal ||
-		(definition.IgnoreAbove != nil && len(utf16.Encode([]rune(literal))) > *definition.IgnoreAbove)):
+	case checks.sample != nil && definition.Script != nil:
+		return fmt.Sprintf("feed sampling requires %s mappings without an index-time script", field)
+	case checks.sample != nil && definition.NullValue != nil:
+		return fmt.Sprintf("feed sampling requires %s mappings without null_value substitution", field)
+	case isIdentity && (!isKeyword(definition.Type) || definition.Normalizer != nil ||
+		(literal != "" && nullValue == literal) || exceedsIgnoreAbove(literal, definition.IgnoreAbove)):
 		return "producer identity is not an exact searchable keyword"
 	case field == clockField && definition.Type != "date" && definition.Type != "date_nanos":
 		return "producer timestamp is not a physically mapped date"
-	default:
-		return ""
 	}
+	if checks.sample != nil && isIdentity && definition.IgnoreAbove != nil &&
+		(checks.sample.ignoreAbove == nil || *definition.IgnoreAbove < *checks.sample.ignoreAbove) {
+		checks.sample.ignoreAbove = definition.IgnoreAbove
+	}
+	return ""
+}
+
+func exceedsIgnoreAbove(value string, limit *int) bool {
+	return limit != nil && len(utf16.Encode([]rune(value))) > *limit
 }
 
 func sorted(values []string) []string {
@@ -198,13 +225,19 @@ func isKeyword(typ string) bool {
 	return typ == "keyword" || typ == "constant_keyword"
 }
 
-func mappingFilter(fields []string, identity map[string]string) string {
+func mappingFilter(fields []string, checks mappingChecks) string {
 	var paths []string
 	for _, field := range fields {
 		addField := func(path string) {
 			paths = append(paths, path+".type")
-			if identity[field] != "" {
+			if _, isIdentity := checks.identity[field]; isIdentity {
 				paths = append(paths, path+".normalizer", path+".ignore_above", path+".null_value")
+			} else if checks.sample != nil {
+				paths = append(paths, path+".null_value")
+			}
+			if checks.sample != nil {
+				// Script metadata identifies a scripted mapping without reading its source.
+				paths = append(paths, path+".script.lang", path+".script.id")
 			}
 		}
 		base := "*.mappings.properties."
