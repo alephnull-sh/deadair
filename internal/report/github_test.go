@@ -150,7 +150,7 @@ func TestGitHubAnnotationsPrecisionAndEscaping(t *testing.T) {
 		Policy: &PolicySummary{Version: 1, GateClasses: []string{FindingDead}},
 	}
 	locs := map[string]RuleLocation{
-		"exact":     {Path: "detections/win:100%,a.json", InputLine: 23},
+		"exact":     {Path: "detections/win100%,a.json", InputLine: 23},
 		"file-only": {Path: "detections/no-line.json"},
 		"adv":       {Path: "detections/fields.json", InputLine: 10, FieldsLine: 31},
 	}
@@ -162,11 +162,14 @@ func TestGitHubAnnotationsPrecisionAndEscaping(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("annotations = %#v, want 3 lines", lines)
 	}
-	if !strings.HasPrefix(lines[0], "::error file=detections/win%3A100%25%2Ca.json,line=23,title=") {
+	if !strings.HasPrefix(lines[0], "::error file=detections/win100%25%2Ca.json,line=23,title=") {
 		t.Errorf("exact annotation = %q", lines[0])
 	}
 	if strings.Contains(lines[0], "\n") || !strings.Contains(lines[0], "100%25, line%0Abreak") {
 		t.Errorf("annotation message not workflow-escaped: %q", lines[0])
+	}
+	if got := escapeWorkflowProperty("a:b,c%d\re\nf"); got != "a%3Ab%2Cc%25d%0De%0Af" {
+		t.Errorf("escapeWorkflowProperty() = %q, want a%%3Ab%%2Cc%%25d%%0De%%0Af", got)
 	}
 	// File-only finding MUST NOT emit line=1.
 	if !strings.HasPrefix(lines[1], "::error file=detections/no-line.json,title=") || strings.Contains(lines[1], ",line=") {
