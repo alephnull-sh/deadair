@@ -19,11 +19,47 @@ const SARIFVersion = "2.1.0"
 
 const defaultSARIFURI = "deadair-report.json"
 
+// RuleLocation maps a candidate rule to its workspace-relative file path and
+// verified 1-based line numbers. Zero line numbers indicate that only a
+// file-level location could be established accurately.
+type RuleLocation struct {
+	Path       string
+	RuleLine   int
+	InputLine  int
+	FieldsLine int
+	TimingLine int
+}
+
+// LineForFinding returns the most accurate 1-based line number for finding, or
+// 0 when only a file-level location can be established.
+func (l RuleLocation) LineForFinding(f Finding) int {
+	switch {
+	case f.Class == FindingImpaired && f.Reason == ReasonMissingFields && l.FieldsLine > 0:
+		return l.FieldsLine
+	case f.Class == FindingImpaired && f.Reason == ReasonLagBlindWindow && l.TimingLine > 0:
+		return l.TimingLine
+	case l.InputLine > 0:
+		return l.InputLine
+	case l.RuleLine > 0:
+		return l.RuleLine
+	default:
+		return 0
+	}
+}
+
 // SARIFOptions configures optional location mapping when rendering SARIF.
 type SARIFOptions struct {
 	// RuleLocations maps logical rule IDs to workspace-relative candidate file
-	// paths. Ignored automatically when Report.Redacted is true.
+	// paths. Retained for compatibility; ignored when Report.Redacted is true
+	// unless DiscloseCandidatePaths is explicitly enabled.
 	RuleLocations map[string]string
+	// RuleSourceLocations maps logical rule IDs (matching Finding.RuleID) to
+	// workspace-relative candidate file paths and verified 1-based line numbers.
+	RuleSourceLocations map[string]RuleLocation
+	// DiscloseCandidatePaths allows emitting workspace-relative candidate file
+	// paths and line numbers even when Report.Redacted is true. Live SIEM names
+	// in the report remain redacted.
+	DiscloseCandidatePaths bool
 	// DefaultURI is a workspace-relative file path used when a finding has no
 	// candidate file location. GitHub Code Scanning requires a physical location.
 	DefaultURI string
@@ -266,11 +302,21 @@ func buildSARIFDescriptor(id, class, reason string) sarifReportingDescriptor {
 
 func buildSARIFResult(r *Report, f Finding, sarifRule, defaultURI string, includeInstance bool, opts SARIFOptions) sarifResult {
 	acceptedActive := f.Accepted != nil && f.Accepted.Status == "active"
-	level := sarifFindingLevel(f, acceptedActive)
+	gates := r.FindingGates(f)
+	level := sarifFindingLevel(f, gates, acceptedActive)
 
 	uri := defaultURI
-	if !r.Redacted && f.RuleID != "" {
-		if candidateURI := normalizeSARIFURI(opts.RuleLocations[f.RuleID]); candidateURI != "" {
+	var region *sarifRegion
+	allowPaths := !r.Redacted || opts.DiscloseCandidatePaths
+	if allowPaths && f.RuleID != "" {
+		if loc, ok := opts.RuleSourceLocations[f.RuleID]; ok {
+			if candidateURI := normalizeSARIFURI(loc.Path); candidateURI != "" {
+				uri = candidateURI
+				if line := loc.LineForFinding(f); line > 0 {
+					region = &sarifRegion{StartLine: line}
+				}
+			}
+		} else if candidateURI := normalizeSARIFURI(opts.RuleLocations[f.RuleID]); candidateURI != "" {
 			uri = candidateURI
 		}
 	}
@@ -306,7 +352,7 @@ func buildSARIFResult(r *Report, f Finding, sarifRule, defaultURI string, includ
 	props := map[string]any{
 		"backend": r.Backend,
 		"class":   f.Class,
-		"gates":   f.Gates,
+		"gates":   gates,
 	}
 	if r.Instance != "" {
 		props["instance"] = r.Instance
@@ -334,7 +380,7 @@ func buildSARIFResult(r *Report, f Finding, sarifRule, defaultURI string, includ
 		Locations: []sarifLocation{{
 			PhysicalLocation: sarifPhysicalLocation{
 				ArtifactLocation: sarifArtifactLocation{URI: uri},
-				Region:           &sarifRegion{StartLine: 1},
+				Region:           region,
 			},
 			LogicalLocations: logical,
 		}},
@@ -346,11 +392,11 @@ func buildSARIFResult(r *Report, f Finding, sarifRule, defaultURI string, includ
 	}
 }
 
-func sarifFindingLevel(f Finding, acceptedActive bool) string {
+func sarifFindingLevel(f Finding, gates, acceptedActive bool) string {
 	if f.Suppressed || acceptedActive {
 		return "note"
 	}
-	if !f.Gates {
+	if !gates {
 		if f.Class == FindingImpaired || f.Class == FindingProducerStale {
 			return "warning"
 		}

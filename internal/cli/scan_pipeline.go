@@ -75,10 +75,10 @@ type scanResult struct {
 	store             *state.Store
 	path              string
 	findingsOnlyState bool
-	ruleLocations     map[string]string
+	ruleLocations     map[string]report.RuleLocation
 }
 
-func loadCandidateRules(ctx context.Context, parser backendpkg.CandidateParser, rawPaths []string) ([]backendpkg.Rule, map[string]string, error) {
+func loadCandidateRules(ctx context.Context, parser backendpkg.CandidateParser, rawPaths []string) ([]backendpkg.Rule, map[string]report.RuleLocation, error) {
 	var files []string
 	seenFiles := make(map[string]struct{})
 	addFile := func(p string) {
@@ -131,7 +131,7 @@ func loadCandidateRules(ctx context.Context, parser backendpkg.CandidateParser, 
 	}
 
 	var allRules []backendpkg.Rule
-	locations := make(map[string]string)
+	locations := make(map[string]report.RuleLocation)
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -147,10 +147,16 @@ func loadCandidateRules(ctx context.Context, parser backendpkg.CandidateParser, 
 			}
 			return nil, nil, err
 		}
-		location := candidateLocation(file)
+		relPath := candidateLocation(file)
 		for _, rule := range parsed {
 			if rule.ID != "" {
-				locations[rule.ID] = location
+				locations[rule.ID] = report.RuleLocation{
+					Path:       relPath,
+					RuleLine:   rule.SourceLocation.RuleLine,
+					InputLine:  rule.SourceLocation.InputLine,
+					FieldsLine: rule.SourceLocation.FieldsLine,
+					TimingLine: rule.SourceLocation.TimingLine,
+				}
 			}
 		}
 		allRules = append(allRules, parsed...)
@@ -189,7 +195,7 @@ func scanOnce(ctx context.Context, c backendpkg.Backend, o connOpts, instance, t
 	var (
 		observedVersion string
 		rules           []backendpkg.Rule
-		ruleLocations   map[string]string
+		ruleLocations   map[string]report.RuleLocation
 		rulesErr        error
 		all             []backendpkg.Source
 		sourcesErr      error

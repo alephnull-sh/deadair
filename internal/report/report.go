@@ -1657,7 +1657,7 @@ func (r *Report) CandidateExitCode() int {
 		return ExitHealthy
 	}
 	for _, finding := range r.Findings {
-		if r.candidateFindingGates(finding) {
+		if r.FindingGates(finding) {
 			return ExitFindings
 		}
 	}
@@ -1670,7 +1670,7 @@ func (r *Report) ExitCode() int {
 		return r.CandidateExitCode()
 	}
 	if r.Policy != nil {
-		if r.Summary.GatedFindings > 0 {
+		if r.EffectiveGatedFindings() > 0 {
 			return ExitFindings
 		}
 		return ExitHealthy

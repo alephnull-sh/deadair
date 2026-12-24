@@ -127,8 +127,10 @@ func printRuleFeeds(v terminalView, rule *ruleInspection, feeds []report.Produce
 // A successful diff can still contain risk from the previous scan.
 func outstandingSummary(r *report.Report, includeGate bool) string {
 	var parts []string
-	if includeGate && r.Summary.GatedFindings > 0 {
-		parts = append(parts, countLabel(r.Summary.GatedFindings, "gated finding", "gated findings"))
+	if includeGate {
+		if n := r.EffectiveGatedFindings(); n > 0 {
+			parts = append(parts, countLabel(n, "gated finding", "gated findings"))
+		}
 	}
 	if n := len(r.DeadDetections); n > 0 {
 		parts = append(parts, countLabel(n, "rule cannot fire", "rules cannot fire"))
@@ -158,7 +160,7 @@ func printSavedOverview(w io.Writer, r *report.Report) {
 	switch r.ExitCode() {
 	case report.ExitFindings:
 		label = "Gate failed"
-		if n := r.Summary.GatedFindings; n > 0 {
+		if n := r.EffectiveGatedFindings(); n > 0 {
 			label += " on " + countLabel(n, "finding", "findings")
 		}
 	case report.ExitError:

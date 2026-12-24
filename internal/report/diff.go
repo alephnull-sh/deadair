@@ -264,26 +264,16 @@ func validateFindingIDs(r *Report) error {
 func findingsByID(r *Report) map[string]Finding {
 	out := make(map[string]Finding, len(r.Findings))
 	for _, finding := range r.Findings {
-		if r.Scope.Mode == "candidate" {
-			finding.Gates = r.candidateFindingGates(finding)
-		}
+		finding.Gates = r.FindingGates(finding)
 		out[finding.ID] = finding
 	}
 	return out
 }
 
 // NewFindingFailsGate is the diff decision for a finding that wasn't in the
-// earlier scan. Older installed scans without a policy use the default classes.
+// earlier scan.
 func (r *Report) NewFindingFailsGate(finding Finding) bool {
-	if r.Policy != nil || r.Scope.Mode == "candidate" {
-		return finding.Gates
-	}
-	switch finding.Class {
-	case FindingDead, FindingImpaired, FindingSourceDegraded, FindingVolumeLow, FindingSchemaDrift:
-		return true
-	default:
-		return false
-	}
+	return r.FindingGates(finding)
 }
 
 func appendLegacyRegression(d *DiffResult, r *Report, finding Finding) {

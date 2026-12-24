@@ -27,9 +27,11 @@ func (r *Report) ProducerInvestigations() []ProducerInvestigation {
 	index := func(items []Finding) map[feed]*Finding {
 		out := make(map[feed]*Finding)
 		for i := range items {
-			f := &items[i]
+			f := items[i]
 			if f.Class == FindingProducerStale {
-				out[feed{f.Source, f.Dependency}] = f
+				f.Gates = r.FindingGates(f)
+				copied := f
+				out[feed{f.Source, f.Dependency}] = &copied
 			}
 		}
 		return out

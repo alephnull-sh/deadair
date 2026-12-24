@@ -168,6 +168,10 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	legacyOutFile := fs.String("out", "", "deprecated alias for --json-out")
 	htmlFile := fs.String("html-out", "", "write a static HTML report to a file (created 0600 on POSIX)")
 	sarifFile := fs.String("sarif-out", "", "write a SARIF v2.1.0 report to a file (created 0600 on POSIX)")
+	githubSummaryFile := fs.String("github-summary-out", "", "write a GitHub Actions Markdown summary to a file")
+	githubOutputsFile := fs.String("github-outputs", "", "write structured GitHub Actions step outputs to a file")
+	githubAnnotations := fs.Bool("github-annotations", false, "emit GitHub Actions workflow annotations to stdout")
+	discloseCandidatePathsFlag := fs.Bool("disclose-candidate-paths", false, "include workspace-relative candidate paths in SARIF, GitHub summaries, and annotations independently of --redact")
 	redactNames := fs.Bool("redact", false, "replace sensitive names with HMAC pseudonyms")
 	redactKeyFile := fs.String("redact-key-file", os.Getenv("DEADAIR_REDACT_KEY_FILE"), "read the HMAC redaction key from a file")
 	fs.Func("rule", "evaluate a backend-native candidate rule file or directory; repeatable", func(value string) error {
@@ -195,7 +199,21 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "deadair: %v\n", err)
 		return report.ExitError
 	}
+	if err := validateGitHubScanOptions(o, *githubSummaryFile, *githubOutputsFile, *githubAnnotations, *jsonOut); err != nil {
+		fmt.Fprintf(stderr, "deadair: %v\n", err)
+		return report.ExitError
+	}
 	redactionEnabled := *redactNames || *redactKeyFile != ""
+	disclosePathsSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "disclose-candidate-paths" {
+			disclosePathsSet = true
+		}
+	})
+	discloseCandidatePaths := !redactionEnabled
+	if disclosePathsSet {
+		discloseCandidatePaths = *discloseCandidatePathsFlag
+	}
 	redactor, err := loadRedactor(redactionEnabled, *redactKeyFile)
 	if err != nil {
 		printProtectedError(stderr, redactionEnabled, "redaction setup failed; check key file access and use a random key of at least 32 bytes", err)
@@ -249,11 +267,14 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		if *sarifFile != "" {
-			var locs map[string]string
+			var locs map[string]report.RuleLocation
 			if len(commits) > 0 {
-				locs = commits[0].ruleLocations
+				locs = resolveRuleLocations(commits[0].ruleLocations, redactor, discloseCandidatePaths)
 			}
-			if err := f.WriteSARIFWithOptions(*sarifFile, report.SARIFOptions{RuleLocations: locs}); err != nil {
+			if err := f.WriteSARIFWithOptions(*sarifFile, report.SARIFOptions{
+				RuleSourceLocations:    locs,
+				DiscloseCandidatePaths: discloseCandidatePaths,
+			}); err != nil {
 				printProtectedError(stderr, redactionEnabled, "SARIF output could not be written", err)
 				return report.ExitError
 			}
@@ -300,6 +321,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	if redactionEnabled {
 		r.RedactWith(redactor)
 	}
+	ruleLocs := resolveRuleLocations(res.ruleLocations, redactor, discloseCandidatePaths)
 	if outFile != "" {
 		if err := r.Write(outFile); err != nil {
 			printProtectedError(stderr, redactionEnabled, "report output could not be written", err)
@@ -313,8 +335,30 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if *sarifFile != "" {
-		if err := r.WriteSARIFWithOptions(*sarifFile, report.SARIFOptions{RuleLocations: res.ruleLocations}); err != nil {
+		if err := r.WriteSARIFWithOptions(*sarifFile, report.SARIFOptions{
+			RuleSourceLocations:    ruleLocs,
+			DiscloseCandidatePaths: discloseCandidatePaths,
+		}); err != nil {
 			printProtectedError(stderr, redactionEnabled, "SARIF output could not be written", err)
+			return report.ExitError
+		}
+	}
+	ghOpts := report.GitHubOptions{
+		RuleSourceLocations:    ruleLocs,
+		DiscloseCandidatePaths: discloseCandidatePaths,
+		ReportPath:             outFile,
+		SARIFPath:              *sarifFile,
+		HTMLPath:               *htmlFile,
+	}
+	if *githubSummaryFile != "" {
+		if err := r.WriteGitHubSummary(*githubSummaryFile, ghOpts); err != nil {
+			printProtectedError(stderr, redactionEnabled, "GitHub summary output could not be written", err)
+			return report.ExitError
+		}
+	}
+	if *githubOutputsFile != "" {
+		if err := r.WriteGitHubOutputs(*githubOutputsFile, ghOpts); err != nil {
+			printProtectedError(stderr, redactionEnabled, "GitHub outputs file could not be written", err)
 			return report.ExitError
 		}
 	}
@@ -332,6 +376,11 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 			savedPath = outFile
 		}
 		hinted = printSummary(stdout, r, savedPath, *verbose)
+		if *githubAnnotations {
+			for _, line := range r.GitHubAnnotations(ghOpts) {
+				fmt.Fprintln(stdout, line)
+			}
+		}
 	}
 	if err := res.commitState(); err != nil {
 		printProtectedError(stderr, redactionEnabled, "state could not be saved", err)
@@ -341,6 +390,20 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		printSavedReport(stdout, outFile, len(r.SourceImpacts)+len(r.Producers) > 0)
 	}
 	return r.ExitCode()
+}
+
+func resolveRuleLocations(raw map[string]report.RuleLocation, redactor *redactpkg.Redactor, disclose bool) map[string]report.RuleLocation {
+	if len(raw) == 0 || !disclose {
+		return nil
+	}
+	if redactor == nil {
+		return raw
+	}
+	out := make(map[string]report.RuleLocation, len(raw))
+	for rawID, loc := range raw {
+		out[redactor.Value("rule", rawID)] = loc
+	}
+	return out
 }
 
 func validateScanOptions(o connOpts, htmlFile string) error {
@@ -355,6 +418,16 @@ func validateScanOptions(o connOpts, htmlFile string) error {
 	}
 	if o.fleetFile != "" && o.instanceName != "" {
 		return fmt.Errorf("--instance-name cannot be combined with --fleet; fleet instances already have names")
+	}
+	return nil
+}
+
+func validateGitHubScanOptions(o connOpts, githubSummaryFile, githubOutputsFile string, githubAnnotations, jsonOut bool) error {
+	if o.fleetFile != "" && (githubSummaryFile != "" || githubOutputsFile != "" || githubAnnotations) {
+		return fmt.Errorf("--github-summary-out, --github-outputs, and --github-annotations are available only for single-instance scans")
+	}
+	if githubAnnotations && jsonOut {
+		return fmt.Errorf("--github-annotations cannot be combined with --json")
 	}
 	return nil
 }
@@ -449,7 +522,7 @@ func printPlainSummary(w io.Writer, r *report.Report) {
 			if dependency == "" {
 				dependency = coverage.Expression
 			}
-			fmt.Fprintf(w, "  [%s] %s — missing selector: %s\n", coverage.Severity, coverage.RuleName, dependency)
+			fmt.Fprintf(w, "  [%s] %s — missing selector: %s\n", terminalText(coverage.Severity), terminalText(coverage.RuleName), terminalText(dependency))
 		}
 	}
 	if len(visibleUnmapped) > 0 || len(r.RemoteRules) > 0 {
@@ -460,9 +533,9 @@ func printPlainSummary(w io.Writer, r *report.Report) {
 			if shown >= 10 {
 				break
 			}
-			fmt.Fprintf(w, "  [%s] %s — %s", rule.Severity, rule.Name, rule.AssessmentStatus)
+			fmt.Fprintf(w, "  [%s] %s — %s", terminalText(rule.Severity), terminalText(rule.Name), terminalText(string(rule.AssessmentStatus)))
 			if rule.Detail != "" {
-				fmt.Fprintf(w, ": %s", rule.Detail)
+				fmt.Fprintf(w, ": %s", terminalText(rule.Detail))
 			}
 			fmt.Fprintln(w)
 			shown++
@@ -471,13 +544,13 @@ func printPlainSummary(w io.Writer, r *report.Report) {
 			if shown >= 10 {
 				break
 			}
-			fmt.Fprintf(w, "  [%s] %s — remote dependency\n", rule.Severity, rule.Name)
+			fmt.Fprintf(w, "  [%s] %s — remote dependency\n", terminalText(rule.Severity), terminalText(rule.Name))
 			shown++
 		}
 	}
 	printSentinelSignals(w, r, 10)
 	if s.UnusedTelemetryAssessment == report.UnusedAssessmentUnavailable && !strings.EqualFold(r.Backend, "sentinel") {
-		fmt.Fprintf(w, "\nunused telemetry: not assessed because %s\n", s.UnusedTelemetryExplanation())
+		fmt.Fprintf(w, "\nunused telemetry: not assessed because %s\n", terminalText(s.UnusedTelemetryExplanation()))
 	} else if s.UnusedSources > 0 {
 		fmt.Fprintf(w, "\nunused telemetry: %s, %s stored with no enabled detection reading it\n",
 			countLabel(s.UnusedSources, "source", "sources"), humanBytes(s.UnusedBytes))
@@ -486,7 +559,7 @@ func printPlainSummary(w io.Writer, r *report.Report) {
 				fmt.Fprintf(w, "  … and %d more (use --json for the full list)\n", s.UnusedSources-5)
 				break
 			}
-			fmt.Fprintf(w, "  %s (%s", u.Name, humanBytes(u.SizeBytes))
+			fmt.Fprintf(w, "  %s (%s", terminalText(u.Name), humanBytes(u.SizeBytes))
 			if u.DisabledConsumers > 0 {
 				fmt.Fprintf(w, ", %s reference it", countLabel(u.DisabledConsumers, "disabled rule", "disabled rules"))
 			}
@@ -517,7 +590,7 @@ func printPlainSourceFindings(w io.Writer, items []sourceAttention) {
 			fmt.Fprintf(w, "  … and %d more (use --json for the full list)\n", len(items)-i)
 			break
 		}
-		fmt.Fprintf(w, "  %s — %s\n", item.name, strings.Join(item.reasons, "; "))
+		fmt.Fprintf(w, "  %s — %s\n", terminalText(item.name), terminalText(strings.Join(item.reasons, "; ")))
 	}
 }
 

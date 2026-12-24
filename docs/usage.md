@@ -66,8 +66,9 @@ so one rule can contribute more than one blocker.
 [Walk through a 500-rule scan](investigate.md#start-with-the-input-that-affects-the-most-rules).
 
 A live scan shows up to seven groups, fewer on narrow screens. Open the saved report with
-`inspect` to see every group. Candidates, redacted reports, single failures and some gate
-policies use the regular investigation view.
+`inspect` to see every group. Candidates, single failures and some gate
+policies use the regular investigation view. Redacted reports also use the ranked overview with
+pseudonyms.
 
 `inspect` reads a saved JSON report offline. Choose one filter and substitute the source,
 feed or rule name from your report.

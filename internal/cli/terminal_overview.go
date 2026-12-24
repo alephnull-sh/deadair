@@ -53,25 +53,28 @@ func renderOverview(w io.Writer, r *report.Report, savedPath, instance string, l
 		recovered := first.Recovery != nil && !showFieldWarning(*first) &&
 			(first.Comparison == nil || clockIsCurrent(*first.Comparison))
 		if (exit == report.ExitHealthy && (!recovered || len(issues) == 0)) ||
-			(exit == report.ExitFindings && first.Finding != nil && first.Finding.Gates) {
+			(exit == report.ExitFindings && first.Finding != nil && r.FindingGates(*first.Finding)) {
 			focus, feeds = first, feeds[1:]
 		}
 	}
 
+	gatedCount := r.EffectiveGatedFindings()
 	title := countLabel(r.Summary.EnabledRules, "enabled rule", "enabled rules")
 	switch {
 	case focus != nil:
 		title = feedHeadline(*focus)
-		if n := r.Summary.GatedFindings - 1; n > 0 {
+		if n := gatedCount - 1; n > 0 {
 			title += " · " + countLabel(n, "more blocker", "more blockers")
 		}
 	case r.Scope.Mode == "candidate":
 		title = countLabel(r.Summary.EnabledRules, "candidate", "candidates")
 	case exit == report.ExitFindings:
-		if n := r.Summary.GatedFindings; n > 0 {
-			title = countLabel(n, "blocking finding", "blocking findings")
+		if r.Policy != nil && gatedCount > 0 {
+			title = countLabel(gatedCount, "blocking finding", "blocking findings")
 		} else if n := len(r.DeadDetections); n > 0 {
 			title = countLabel(n, "rule can't fire", "rules can't fire")
+		} else if gatedCount > 0 {
+			title = countLabel(gatedCount, "blocking finding", "blocking findings")
 		}
 	case exit == report.ExitHealthy && len(issues) > 0:
 		title = "No blockers · " + title
@@ -95,7 +98,7 @@ func renderOverview(w io.Writer, r *report.Report, savedPath, instance string, l
 	}
 	// Name every visible blocker before an advisory. Scope the action and
 	// the command to the lead item, never to an unrelated advisory feed.
-	for len(feeds) > 0 && feeds[0].Finding != nil && feeds[0].Finding.Gates {
+	for len(feeds) > 0 && feeds[0].Finding != nil && r.FindingGates(*feeds[0].Finding) {
 		printOtherFeed(v, feeds[0])
 		feeds = feeds[1:]
 	}

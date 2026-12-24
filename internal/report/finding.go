@@ -175,11 +175,12 @@ func (r *Report) buildFindings(store *state.Store, policy *Policy, predicates ma
 	if policy != nil {
 		summary := policy.apply(r.Findings, r.Scope)
 		r.Policy = &summary
-	} else if r.Scope.Mode == "candidate" {
+	} else {
 		for i := range r.Findings {
-			r.Findings[i].Gates = r.candidateFindingGates(r.Findings[i])
+			r.Findings[i].Gates = r.FindingGates(r.Findings[i])
 		}
 	}
+	r.Summary.GatedFindings = 0
 	for _, finding := range r.Findings {
 		if finding.Gates {
 			r.Summary.GatedFindings++
@@ -187,13 +188,78 @@ func (r *Report) buildFindings(store *state.Store, policy *Policy, predicates ma
 	}
 }
 
-func (r *Report) candidateFindingGates(finding Finding) bool {
-	if !r.Scope.includesCandidateRule(finding.RuleID) || finding.Suppressed ||
+// Assessment outcomes shared across CLI, GitHub summaries, and Action outputs.
+const (
+	OutcomePassed     = "passed"
+	OutcomeBlocked    = "blocked"
+	OutcomeIncomplete = "incomplete"
+)
+
+// Outcome maps the report's exit status to the canonical CI assessment outcome.
+func (r *Report) Outcome() string {
+	if r == nil {
+		return OutcomeIncomplete
+	}
+	switch r.ExitCode() {
+	case ExitHealthy:
+		return OutcomePassed
+	case ExitFindings:
+		return OutcomeBlocked
+	default:
+		return OutcomeIncomplete
+	}
+}
+
+// FindingGates is the authoritative rule for whether finding gates this report.
+// When a custom policy was applied it trusts the policy decision; otherwise it
+// applies deadair's default gate classes for the scan mode. Historical reports
+// written before v1.1.0 left finding.Gates unset on default installed scans, so
+// normalizing here keeps summaries, SARIF, HTML, and diffs consistent.
+func (r *Report) FindingGates(finding Finding) bool {
+	if r == nil || finding.RecoveredAt != nil || finding.Suppressed ||
 		(finding.Accepted != nil && finding.Accepted.Status == "active") {
 		return false
 	}
-	// Older reports left Gates unset for the default candidate policy.
-	return finding.Gates || r.Policy == nil && (finding.Class == FindingDead || finding.Class == FindingImpaired)
+	if r.Scope.Mode == "candidate" {
+		if !r.Scope.includesCandidateRule(finding.RuleID) {
+			return false
+		}
+		if r.Policy != nil {
+			return finding.Gates
+		}
+		return finding.Gates || finding.Class == FindingDead || finding.Class == FindingImpaired
+	}
+	if r.Policy != nil {
+		return finding.Gates
+	}
+	return finding.Gates || defaultInstalledFindingGates(finding.Class)
+}
+
+func defaultInstalledFindingGates(class string) bool {
+	switch class {
+	case FindingDead, FindingImpaired, FindingSourceDegraded, FindingVolumeLow, FindingSchemaDrift:
+		return true
+	default:
+		return false
+	}
+}
+
+// EffectiveGatedFindings counts active findings that gate this report,
+// normalizing historical reports that left finding.Gates unset.
+func (r *Report) EffectiveGatedFindings() int {
+	if r == nil {
+		return 0
+	}
+	if len(r.Findings) == 0 {
+		return r.Summary.GatedFindings
+	}
+	count := 0
+	for _, finding := range r.Findings {
+		if r.FindingGates(finding) {
+			count++
+		}
+	}
+	return count
 }
 
 func (r *Report) missingFieldFindings(impaired ImpairedDetection) []Finding {

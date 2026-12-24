@@ -39,9 +39,13 @@ func (c *Client) ParseCandidates(_ context.Context, data []byte) ([]backend.Rule
 	}
 
 	var raw []json.RawMessage
+	var locNodes []*backend.JSONNode
 	switch trimmed[0] {
 	case '{':
 		raw = []json.RawMessage{trimmed}
+		if locRoot, err := backend.ParseJSONLocations(data); err == nil {
+			locNodes = []*backend.JSONNode{locRoot}
+		}
 	case '[':
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
 			return nil, fmt.Errorf("parsing detector array: %w", err)
@@ -49,10 +53,14 @@ func (c *Client) ParseCandidates(_ context.Context, data []byte) ([]backend.Rule
 		if len(raw) == 0 {
 			return nil, fmt.Errorf("detector array is empty")
 		}
+		if locRoot, err := backend.ParseJSONLocations(data); err == nil {
+			locNodes = locRoot.Elements
+		}
 	default:
 		return nil, fmt.Errorf("detector file must contain a JSON object or array")
 	}
 
+	multi := len(raw) > 1
 	rules := make([]backend.Rule, 0, len(raw))
 	for i, item := range raw {
 		rule, err := parseDetectorCandidate(item)
@@ -62,12 +70,42 @@ func (c *Client) ParseCandidates(_ context.Context, data []byte) ([]backend.Rule
 			}
 			return nil, fmt.Errorf("parsing detector %d: %w", i+1, err)
 		}
+		if i < len(locNodes) && locNodes[i] != nil {
+			rule.SourceLocation = openSearchSourceLocation(locNodes[i], multi, data)
+		}
 		rules = append(rules, rule)
 	}
 	if err := backend.ValidateRuleIDs(rules); err != nil {
 		return nil, err
 	}
 	return rules, nil
+}
+
+func openSearchSourceLocation(node *backend.JSONNode, multi bool, data []byte) backend.SourceLocation {
+	loc := backend.SourceLocation{
+		RuleLine: backend.RuleStartLine(node.StartLine, multi, data),
+	}
+	fieldsNode := node
+	if src, ok := fieldsNode.LookupField("_source"); ok && src.Value != nil {
+		fieldsNode = src.Value
+	}
+	if det, ok := fieldsNode.LookupField("detector"); ok && det.Value != nil {
+		fieldsNode = det.Value
+	}
+	if inputs, ok := fieldsNode.LookupField("inputs"); ok {
+		if inputs.Value != nil && len(inputs.Value.Elements) > 0 {
+			for _, elem := range inputs.Value.Elements {
+				if di, ok := elem.LookupField("detector_input"); ok && di.Value != nil {
+					if idx := di.Value.FieldLine("indices"); idx > 0 {
+						loc.InputLine = idx
+						return loc
+					}
+				}
+			}
+		}
+		loc.InputLine = inputs.KeyLine
+	}
+	return loc
 }
 
 func parseDetectorCandidate(data []byte) (backend.Rule, error) {

@@ -375,12 +375,17 @@ func printInvestigationParagraph(v terminalView, value string) {
 }
 
 func terminalText(value string) string {
-	return strings.Map(func(r rune) rune {
+	cleaned := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return ' '
 		}
 		return r
 	}, value)
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		// GitHub runners trim leading whitespace before parsing :: commands.
+		cleaned = strings.ReplaceAll(cleaned, "::", ": :")
+	}
+	return cleaned
 }
 
 func findingSubject(f report.Finding) string {

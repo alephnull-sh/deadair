@@ -41,7 +41,7 @@ func (c *Client) ParseCandidates(ctx context.Context, data []byte) ([]backend.Ru
 	// Parse and validate once before touching Azure. Typos, unsupported file
 	// shapes, and duplicate identities must fail locally without asking for a
 	// token or sending a request.
-	rules, err := parseSentinelCandidateData(trimmed, nil, false)
+	rules, err := parseSentinelCandidateData(data, trimmed, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func (c *Client) ParseCandidates(ctx context.Context, data []byte) ([]backend.Ru
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rules, err = parseSentinelCandidateData(trimmed, functions, functionsAvailable)
+	rules, err = parseSentinelCandidateData(data, trimmed, functions, functionsAvailable)
 	if err != nil {
 		return nil, err
 	}
@@ -74,18 +74,18 @@ func (c *Client) PrepareCandidateInventory(rules []backend.Rule) {
 	c.setRemoteReferences(rules)
 }
 
-func parseSentinelCandidateData(trimmed []byte, functions map[string]WorkspaceFunction, functionsAvailable bool) ([]backend.Rule, error) {
+func parseSentinelCandidateData(raw, trimmed []byte, functions map[string]WorkspaceFunction, functionsAvailable bool) ([]backend.Rule, error) {
 	var rules []backend.Rule
 	var err error
 	if trimmed[0] == '{' || trimmed[0] == '[' {
-		rules, err = parseSentinelCandidateJSON(trimmed, functions, functionsAvailable)
+		rules, err = parseSentinelCandidateJSON(raw, functions, functionsAvailable)
 	} else {
 		lower := strings.ToLower(string(trimmed))
 		if strings.HasPrefix(lower, "param ") || strings.HasPrefix(lower, "resource ") ||
 			strings.HasPrefix(lower, "targetscope ") || strings.HasPrefix(lower, "var ") {
 			return nil, errors.New("raw Bicep is not supported; compile it to ARM JSON first")
 		}
-		rules, err = parseSentinelCandidateYAML(trimmed, functions, functionsAvailable)
+		rules, err = parseSentinelCandidateYAML(raw, functions, functionsAvailable)
 	}
 	if err != nil {
 		return nil, err
@@ -133,8 +133,9 @@ func parseSentinelCandidateJSON(data []byte, functions map[string]WorkspaceFunct
 	if !ok {
 		return nil, errors.New("Sentinel candidate JSON must contain an object")
 	}
+	locRoot, _ := backend.ParseJSONLocations(data)
 	if isARMTemplate(root) {
-		return parseARMTemplate(root, functions, functionsAvailable)
+		return parseARMTemplate(root, locRoot, data, functions, functionsAvailable)
 	}
 	if _, hasParameters := lookupMap(root, "parameters"); hasParameters {
 		return nil, errors.New("ARM parameter-only documents are not Sentinel rule candidates")
@@ -159,6 +160,9 @@ func parseSentinelCandidateJSON(data []byte, functions map[string]WorkspaceFunct
 	if err != nil {
 		return nil, err
 	}
+	if locRoot != nil {
+		rule.SourceLocation = sentinelJSONSourceLocation(locRoot, false, data)
+	}
 	return []backend.Rule{rule}, nil
 }
 
@@ -180,7 +184,7 @@ func isARMTemplate(root map[string]any) bool {
 	return false
 }
 
-func parseARMTemplate(root map[string]any, functions map[string]WorkspaceFunction, functionsAvailable bool) ([]backend.Rule, error) {
+func parseARMTemplate(root map[string]any, locRoot *backend.JSONNode, data []byte, functions map[string]WorkspaceFunction, functionsAvailable bool) ([]backend.Rule, error) {
 	resolver := &candidateResolver{
 		template:   true,
 		parameters: parameterDefaults(root),
@@ -198,8 +202,14 @@ func parseARMTemplate(root map[string]any, functions map[string]WorkspaceFunctio
 	if len(resources) == 0 {
 		return nil, errors.New("ARM template contains no resources")
 	}
+	var locResources []*backend.JSONNode
+	if locRoot != nil {
+		if field, ok := locRoot.LookupField("resources"); ok && field.Value != nil {
+			locResources = field.Value.Elements
+		}
+	}
 	var rules []backend.Rule
-	if err := walkARMResources(resources, "", resolver, functions, functionsAvailable, &rules); err != nil {
+	if err := walkARMResources(resources, locResources, data, "", resolver, functions, functionsAvailable, &rules); err != nil {
 		return nil, err
 	}
 	if len(rules) == 0 {
@@ -208,11 +218,15 @@ func parseARMTemplate(root map[string]any, functions map[string]WorkspaceFunctio
 	return rules, nil
 }
 
-func walkARMResources(resources []any, parentType string, resolver *candidateResolver, functions map[string]WorkspaceFunction, functionsAvailable bool, out *[]backend.Rule) error {
+func walkARMResources(resources []any, locResources []*backend.JSONNode, data []byte, parentType string, resolver *candidateResolver, functions map[string]WorkspaceFunction, functionsAvailable bool, out *[]backend.Rule) error {
 	for i, value := range resources {
 		resource, ok := value.(map[string]any)
 		if !ok {
 			return fmt.Errorf("ARM resource %d must be an object", i+1)
+		}
+		var resLoc *backend.JSONNode
+		if i < len(locResources) {
+			resLoc = locResources[i]
 		}
 		typeValue, hasType := lookupMap(resource, "type")
 		if !hasType {
@@ -235,6 +249,9 @@ func walkARMResources(resources []any, parentType string, resolver *candidateRes
 			if err != nil {
 				return err
 			}
+			if resLoc != nil {
+				rule.SourceLocation = sentinelJSONSourceLocation(resLoc, true, data)
+			}
 			*out = append(*out, rule)
 		}
 		if childrenValue, hasChildren := lookupMap(resource, "resources"); hasChildren {
@@ -242,12 +259,29 @@ func walkARMResources(resources []any, parentType string, resolver *candidateRes
 			if !ok {
 				return fmt.Errorf("ARM resource %d nested resources must be an array", i+1)
 			}
-			if err := walkARMResources(children, fullType, resolver, functions, functionsAvailable, out); err != nil {
+			var childLocs []*backend.JSONNode
+			if resLoc != nil {
+				if field, ok := resLoc.LookupField("resources"); ok && field.Value != nil {
+					childLocs = field.Value.Elements
+				}
+			}
+			if err := walkARMResources(children, childLocs, data, fullType, resolver, functions, functionsAvailable, out); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func sentinelJSONSourceLocation(node *backend.JSONNode, multi bool, data []byte) backend.SourceLocation {
+	loc := backend.SourceLocation{
+		RuleLine: backend.RuleStartLine(node.StartLine, multi, data),
+	}
+	if props, ok := node.LookupField("properties"); ok && props.Value != nil {
+		loc.InputLine = props.Value.FieldLine("query")
+		loc.TimingLine = props.Value.FieldLine("queryFrequency", "queryPeriod")
+	}
+	return loc
 }
 
 func joinResourceType(parent, child string) string {
@@ -570,7 +604,39 @@ func parseSentinelCandidateYAML(data []byte, functions map[string]WorkspaceFunct
 	if err != nil {
 		return nil, err
 	}
+	rule.SourceLocation = sentinelYAMLSourceLocation(&document)
 	return []backend.Rule{rule}, nil
+}
+
+func sentinelYAMLSourceLocation(doc *yaml.Node) backend.SourceLocation {
+	var mapping *yaml.Node
+	switch {
+	case doc == nil:
+		return backend.SourceLocation{}
+	case doc.Kind == yaml.DocumentNode && len(doc.Content) == 1:
+		mapping = doc.Content[0]
+	case doc.Kind == yaml.MappingNode:
+		mapping = doc
+	}
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return backend.SourceLocation{}
+	}
+	var loc backend.SourceLocation
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		keyNode := mapping.Content[i]
+		if keyNode == nil || keyNode.Line <= 0 {
+			continue
+		}
+		switch {
+		case strings.EqualFold(keyNode.Value, "query"):
+			loc.InputLine = keyNode.Line
+		case strings.EqualFold(keyNode.Value, "queryFrequency") && loc.TimingLine == 0:
+			loc.TimingLine = keyNode.Line
+		case strings.EqualFold(keyNode.Value, "queryPeriod") && loc.TimingLine == 0:
+			loc.TimingLine = keyNode.Line
+		}
+	}
+	return loc
 }
 
 func (r *candidateResolver) stringValue(object map[string]any, key string) (string, bool, bool, error) {

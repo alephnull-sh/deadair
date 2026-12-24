@@ -232,6 +232,7 @@ func ParseRuleFile(data []byte) ([]backend.Rule, error) {
 	type entry struct {
 		raw      json.RawMessage
 		location string
+		locNode  *backend.JSONNode
 	}
 	var entries []entry
 	if strings.HasPrefix(trimmed, "[") {
@@ -239,21 +240,27 @@ func ParseRuleFile(data []byte) ([]backend.Rule, error) {
 		if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
 			return nil, fmt.Errorf("parsing rule array: %w", err)
 		}
+		locRoot, _ := backend.ParseJSONLocations(data)
 		for i, object := range raw {
-			entries = append(entries, entry{raw: object, location: fmt.Sprintf("array element %d", i+1)})
+			var node *backend.JSONNode
+			if locRoot != nil && i < len(locRoot.Elements) {
+				node = locRoot.Elements[i]
+			}
+			entries = append(entries, entry{raw: object, location: fmt.Sprintf("array element %d", i+1), locNode: node})
 		}
 	} else {
 		parsedSingle := false
 		if strings.HasPrefix(trimmed, "{") {
 			var object json.RawMessage
 			if err := json.Unmarshal([]byte(trimmed), &object); err == nil {
-				entries = append(entries, entry{raw: object, location: "object"})
+				locRoot, _ := backend.ParseJSONLocations(data)
+				entries = append(entries, entry{raw: object, location: "object", locNode: locRoot})
 				parsedSingle = true
 			}
 		}
 		if !parsedSingle {
-			for i, line := range strings.Split(trimmed, "\n") {
-				line = strings.TrimSpace(line)
+			for i, rawLine := range strings.Split(string(data), "\n") {
+				line := strings.TrimSpace(rawLine)
 				if line == "" {
 					continue
 				}
@@ -261,10 +268,12 @@ func ParseRuleFile(data []byte) ([]backend.Rule, error) {
 				if err := json.Unmarshal([]byte(line), &object); err != nil {
 					return nil, fmt.Errorf("parsing rule (line %d): %w", i+1, err)
 				}
-				entries = append(entries, entry{raw: object, location: fmt.Sprintf("line %d", i+1)})
+				locNode, _ := backend.ParseJSONLocationsAtLine([]byte(rawLine), i+1)
+				entries = append(entries, entry{raw: object, location: fmt.Sprintf("line %d", i+1), locNode: locNode})
 			}
 		}
 	}
+	multi := len(entries) > 1
 	var rules []backend.Rule
 	for _, candidate := range entries {
 		exportDetails, err := isRuleExportDetails(candidate.raw)
@@ -286,6 +295,9 @@ func ParseRuleFile(data []byte) ([]backend.Rule, error) {
 		if r.ID == "" {
 			r.ID = r.Name
 		}
+		if candidate.locNode != nil {
+			r.SourceLocation = elasticSourceLocation(d, candidate.locNode, multi, data)
+		}
 		rules = append(rules, r)
 	}
 	if len(rules) == 0 {
@@ -295,6 +307,20 @@ func ParseRuleFile(data []byte) ([]backend.Rule, error) {
 		return nil, err
 	}
 	return rules, nil
+}
+
+func elasticSourceLocation(d ruleJSON, node *backend.JSONNode, multi bool, data []byte) backend.SourceLocation {
+	loc := backend.SourceLocation{
+		RuleLine:   backend.RuleStartLine(node.StartLine, multi, data),
+		FieldsLine: node.FieldLine("required_fields"),
+		TimingLine: node.FieldLine("from", "interval"),
+	}
+	if strings.EqualFold(d.Type, "esql") {
+		loc.InputLine = node.FieldLine("query")
+	} else {
+		loc.InputLine = node.FieldLine("index", "data_view_id")
+	}
+	return loc
 }
 
 // isRuleExportDetails recognizes the one non-rule object Elastic appends to

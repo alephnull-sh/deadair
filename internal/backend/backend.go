@@ -83,6 +83,20 @@ type Rule struct {
 	// slices whose freshness can be measured without executing the full rule.
 	// Expressions are never serialized into reports.
 	PredicateFreshness []PredicateFreshnessSelector
+	// SourceLocation records verified 1-based line numbers discovered while
+	// parsing a local candidate rule file. Zero values indicate that only a
+	// file-level location could be established accurately.
+	SourceLocation SourceLocation
+}
+
+// SourceLocation records verified 1-based line numbers for a parsed candidate
+// rule. Zero values mean no exact line could be established; callers must
+// emit file-level locations rather than guessing line 1.
+type SourceLocation struct {
+	RuleLine   int
+	InputLine  int
+	FieldsLine int
+	TimingLine int
 }
 
 // ValidateRuleIDs rejects inventories that cannot be represented safely in
