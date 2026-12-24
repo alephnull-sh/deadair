@@ -163,20 +163,21 @@ func TestStarvedRecoveryUsesOnlyTheRulesCurrentClock(t *testing.T) {
 					rule.TimestampOverride = "ingestion_time()"
 					basis, wrong = wrong, basis
 				}
-				build := func(src backend.Source, maintenance bool) *Report {
+				build := func(src backend.Source, now time.Time, maintenance bool) *Report {
 					opts := recoveryOptions(store, RuntimeAssessment{Name: AssessmentSourceResolution, Status: backend.EvidenceAssessed})
+					opts.Check.Now = func() time.Time { return now }
 					if maintenance {
 						opts.Check.Downtime = []health.DowntimeWindow{{Patterns: []string{source}, End: 24 * time.Hour}}
 					}
-					resolved := []backend.InputResolution{{RuleID: rule.ID, Status: backend.ResolutionResolved, ResolvedSources: []string{source}, ObservedAt: time.Now().UTC()}}
+					resolved := []backend.InputResolution{{RuleID: rule.ID, Status: backend.ResolutionResolved, ResolvedSources: []string{source}, ObservedAt: now}}
 					return BuildWithOptions(backendName, graph.BuildResolved([]backend.Rule{rule}, []backend.Source{src}, resolved), opts)
 				}
-				now := time.Now().UTC()
-				stale := backend.FreshnessEvidence{Status: backend.EvidenceAssessed, ObservedAt: now, LastEvent: now.Add(-2 * time.Hour)}
+				at := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+				stale := backend.FreshnessEvidence{Status: backend.EvidenceAssessed, ObservedAt: at, LastEvent: at.Add(-2 * time.Hour)}
 				src := backend.Source{Name: source, Docs: -1, Freshness: backend.FreshnessEvidence{Clocks: map[backend.FreshnessBasis]backend.FreshnessEvidence{basis: stale}}}
-				older := build(src, false)
+				older := build(src, at, false)
 				finding := recoveryProofFinding(t, older, rule.ID, ReasonStarved)
-				now = time.Now().UTC()
+				now := at.Add(time.Minute)
 				fresh := backend.FreshnessEvidence{Status: backend.EvidenceAssessed, ObservedAt: now, LastEvent: now}
 				switch tc.name {
 				case "fresh matching clock":
@@ -195,7 +196,7 @@ func TestStarvedRecoveryUsesOnlyTheRulesCurrentClock(t *testing.T) {
 				case "only wrong clock is fresh":
 					src.Freshness.Clocks = map[backend.FreshnessBasis]backend.FreshnessEvidence{wrong: fresh}
 				}
-				newer := build(src, tc.name == "maintenance without fresh telemetry")
+				newer := build(src, now, tc.name == "maintenance without fresh telemetry")
 				assertRecoveryProof(t, store, older, newer, finding, tc.want)
 			})
 		}

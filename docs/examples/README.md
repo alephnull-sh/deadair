@@ -5,7 +5,7 @@
 [Find missing Windows command lines](#the-command-line-was-present-but-unsearchable)
 
 All three investigations run offline. If you have deadair v0.10.0 or later, run
-`cd docs/examples` from the repository root. To build from source with Go 1.27.4 or
+`cd docs/examples` from the repository root. To build from source with Go 1.27.5 or
 later, start at the repository root and run these commands.
 
 ```sh
