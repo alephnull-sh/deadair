@@ -22,15 +22,15 @@
 </p>
 
 <p align="center">
-  <a href="https://alephnull-sh.github.io/deadair/">Technical write-up</a> ·
-  Featured in <a href="https://www.detectionengineering.net/i/208193682/detection-engineering-gem">Detection Engineering Weekly</a>
-  and <a href="https://tldrsec.com/p/tldr-sec-341">tl;dr sec #341</a>
+  <a href="https://alephnull-sh.github.io/deadair/">Technical write-up</a><br>
+  Featured in <a href="https://www.detectionengineering.net/i/208193682/detection-engineering-gem">Detection Engineering Weekly</a>,
+  <a href="https://tldrsec.com/p/tldr-sec-341">tl;dr sec #341</a>, and
+  <a href="https://ctoatncsc.substack.com/p/cto-at-ncsc-summary-week-ending-july-70e#%C2%A7deadair">CTO at NCSC</a>
 </p>
 
-## Why deadair
-
-An enabled rule can run on schedule and search an empty index for weeks.
-deadair shows which rules have lost their inputs and which feed to check first.
+In the sample scan below, 235 of 500 enabled rules had no recent data to search.
+`deadair inspect` traced 200 of them to the same Sysmon stream. Its newest event
+was over two hours old.
 
 [![500 enabled rules, 40 sources. The first row points to the stale Sysmon stream behind 200 failures.](docs/assets/scale-scan.png)](docs/examples/README.md#one-source-behind-200-failures)
 
