@@ -28,6 +28,7 @@
   <a href="https://ctoatncsc.substack.com/p/cto-at-ncsc-summary-week-ending-july-70e#%C2%A7deadair">CTO at NCSC</a>
 </p>
 
+<a name="why-deadair"></a>
 In the sample scan below, 235 of 500 enabled rules had no recent data to search.
 `deadair inspect` traced 200 of them to the same Sysmon stream. Its newest event
 was over two hours old.
